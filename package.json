@@ -1,0 +1,61 @@
+{
+  "name": "dsh-starlight-gemini-pet",
+  "version": "5.1.0",
+  "description": "星芒异瞳狐耳 Gemini 娘 AI 电子宠物（同时支持 Antigravity MCP App 与 DeepSeek Harness 原生插件）：桌面伴生挂件、实时响应 DSH 任务状态、完整商店/换装/打工/多环境变量 API 聊天与观测台，跨工具共享全局存档。",
+  "license": "MIT",
+  "type": "module",
+  "author": "dzhuo801-spec",
+  "main": "./dsh/index.mjs",
+  "exports": {
+    ".": "./dsh/index.mjs",
+    "./client": "./dsh/client.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dsh",
+    "app",
+    "bin",
+    "assets",
+    "skills",
+    "docs",
+    "cordis.patch.yml",
+    "plugin.json",
+    "mcp_config.json",
+    "README.md",
+    "CHANGELOG.md",
+    "LICENSE"
+  ],
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "desktop-pet",
+    "antigravity-plugin",
+    "mcp-app",
+    "cordis",
+    "ai-pet"
+  ],
+  "peerDependencies": {
+    "@deepseek-ai/cordis": "*",
+    "@deepseek-ai/dsh-client-runtime": "*",
+    "@deepseek-ai/dsh-client-ui-slots": "*",
+    "@deepseek-ai/dsh-host-webserver": "*",
+    "react": "*"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "inject": [
+        "@deepseek-ai/dsh-client-runtime"
+      ],
+      "platform": "web"
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/dzhuo801-spec/starlight-gemini-pet.git"
+  },
+  "homepage": "https://github.com/dzhuo801-spec/starlight-gemini-pet#readme"
+}

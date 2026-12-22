@@ -1,0 +1,867 @@
+/**
+ * Starlight Gemini Pet v5.1 — Native DeepSeek Harness (DSH) Cordis Plugin Host
+ *
+ * Mounts directly into DSH Desktop / Web profiles:
+ * - Serves the full interactive Starlight Gemini Pet UI at /gemini-pet/app
+ *   with a live HTTP bridge backed by the shared global save (~/.gemini/config/starlight-gemini-pet-data/)
+ * - Streams live DSH session events (thinking / tool calls / approvals / turn done / error)
+ *   to the in-app floating Gemini-chan overlay
+ * - Registers /gemini-pet slash command, gemini_pet_say & gemini_pet_open tools, and DSH skill
+ */
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { spawn } from "node:child_process";
+import { fileURLToPath } from "node:url";
+import {
+  PROVIDER_PRESETS,
+  readApiConfig,
+  saveApiConfig,
+  buildClientConfig,
+  manageChatSessions,
+  chatWithPet,
+  testApiConnection,
+  fetchProviderModels,
+  getTelemetry,
+  resetApiUsage,
+} from "../bin/llm-chat.mjs";
+
+export const name = "dsh-starlight-gemini-pet";
+export const inject = ["webServer", "agents", "commands", "skills", "tools"];
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const PLUGIN_ROOT = path.resolve(__dirname, "..");
+const APP_HTML_PATH = path.join(PLUGIN_ROOT, "app", "pet-mcp-app.html");
+const ASSETS_DIR = path.join(PLUGIN_ROOT, "assets");
+const GLOBAL_DATA_DIR = path.join(os.homedir(), ".gemini", "config", "starlight-gemini-pet-data");
+const STATE_FILE = path.join(GLOBAL_DATA_DIR, "pet_state.json");
+
+const MIME = {
+  ".png": "image/png",
+  ".jpg": "image/jpeg",
+  ".jpeg": "image/jpeg",
+  ".webp": "image/webp",
+  ".gif": "image/gif",
+  ".svg": "image/svg+xml",
+  ".json": "application/json; charset=utf-8",
+  ".html": "text/html; charset=utf-8",
+  ".js": "application/javascript; charset=utf-8",
+};
+
+function defaultFloating() {
+  return {
+    enabled: true,
+    anchor: "corner_br",
+    size: 175,
+    alpha: 1.0,
+    followAntigravity: true,
+    brOffsetX: 8,
+    brOffsetY: 8,
+    composerOffsetX: 96,
+    composerOffsetY: 124,
+    freeX: null,
+    freeY: null,
+  };
+}
+
+function defaultState() {
+  return {
+    schemaVersion: 3,
+    hunger: 82,
+    mood: 86,
+    energy: 92,
+    sulking: false,
+    lastInteractAt: Date.now(),
+    level: 1,
+    xp: 10,
+    coins: 120,
+    muted: false,
+    pomoMins: 25,
+    outfit: "classic",
+    unlockedOutfits: ["classic"],
+    unlockedToys: ["yarn", "wand"],
+    inventory: {
+      candy: 2,
+      fish: 1,
+      daifuku: 0,
+      boba: 0,
+      cake: 0,
+      sushi: 0,
+      sundae: 0,
+      coffee: 0,
+    },
+    lastDailyClaim: "",
+    displayMode: "full",
+    layout: {
+      scale: 100,
+      posX: 50,
+      posY: 0,
+      corner: "center",
+      opacity: 100,
+    },
+    floating: defaultFloating(),
+    stats: {
+      pats: 0,
+      pokes: 0,
+      feeds: 0,
+      maxCombo: 0,
+      focusMins: 0,
+      jobsDone: 0,
+      coinsEarned: 120,
+    },
+    updatedAt: Date.now(),
+  };
+}
+
+function ensureDataDir() {
+  try {
+    fs.mkdirSync(GLOBAL_DATA_DIR, { recursive: true });
+  } catch (_) {}
+}
+
+function normalizeState(raw) {
+  const def = defaultState();
+  if (!raw || typeof raw !== "object") return def;
+  const lay = { ...def.layout, ...(raw.layout || {}) };
+  if (lay.posX === 84) {
+    lay.posX = 50;
+    lay.posY = 0;
+    lay.corner = "center";
+  }
+  return {
+    ...def,
+    ...raw,
+    displayMode: "full",
+    schemaVersion: 3,
+    unlockedOutfits: Array.from(
+      new Set([
+        "classic",
+        ...(Array.isArray(raw.unlockedOutfits) ? raw.unlockedOutfits : []),
+      ])
+    ),
+    unlockedToys: Array.from(
+      new Set([
+        "yarn",
+        "wand",
+        ...(Array.isArray(raw.unlockedToys) ? raw.unlockedToys : []),
+      ])
+    ),
+    inventory: { ...def.inventory, ...(raw.inventory || {}) },
+    layout: lay,
+    floating: { ...def.floating, ...(raw.floating || {}) },
+    stats: { ...def.stats, ...(raw.stats || {}) },
+  };
+}
+
+function readState() {
+  try {
+    if (fs.existsSync(STATE_FILE)) {
+      return normalizeState(JSON.parse(fs.readFileSync(STATE_FILE, "utf8")));
+    }
+  } catch (_) {}
+  return defaultState();
+}
+
+function totalProgressScore(s) {
+  const st = s.stats || {};
+  return (
+    (s.level || 1) * 1000 +
+    (s.xp || 0) +
+    (st.pats || 0) +
+    (st.pokes || 0) +
+    (st.feeds || 0) +
+    (st.jobsDone || 0)
+  );
+}
+
+function writeState(incoming, forceReset = false) {
+  ensureDataDir();
+  const prev = readState();
+  const next = normalizeState(incoming);
+
+  if (!forceReset) {
+    const prevScore = totalProgressScore(prev);
+    const nextScore = totalProgressScore(next);
+    const looksLikeFreshDefault =
+      next.level === 1 &&
+      next.stats.pats + next.stats.pokes + next.stats.feeds + next.stats.jobsDone === 0;
+    if (prevScore > 1050 && looksLikeFreshDefault && nextScore < prevScore) {
+      return prev;
+    }
+    next.unlockedOutfits = Array.from(
+      new Set([...prev.unlockedOutfits, ...next.unlockedOutfits])
+    );
+    next.unlockedToys = Array.from(
+      new Set([...prev.unlockedToys, ...next.unlockedToys])
+    );
+    if (next.level < prev.level) {
+      next.level = prev.level;
+      next.xp = Math.max(next.xp, prev.xp);
+    }
+    next.stats.pats = Math.max(prev.stats.pats, next.stats.pats);
+    next.stats.pokes = Math.max(prev.stats.pokes, next.stats.pokes);
+    next.stats.feeds = Math.max(prev.stats.feeds, next.stats.feeds);
+    next.stats.maxCombo = Math.max(prev.stats.maxCombo, next.stats.maxCombo);
+    next.stats.focusMins = Math.max(prev.stats.focusMins, next.stats.focusMins);
+    next.stats.jobsDone = Math.max(prev.stats.jobsDone, next.stats.jobsDone);
+    next.stats.coinsEarned = Math.max(prev.stats.coinsEarned, next.stats.coinsEarned);
+  }
+
+  next.updatedAt = Date.now();
+  const tmpFile = `${STATE_FILE}.${process.pid}.${Date.now()}.tmp`;
+  fs.writeFileSync(tmpFile, JSON.stringify(next, null, 2), "utf8");
+  fs.renameSync(tmpFile, STATE_FILE);
+  return next;
+}
+
+function controlFloatingDesktopPet(opts = {}) {
+  const cur = readState();
+  const nextFl = { ...cur.floating };
+  if (typeof opts.enabled === "boolean") nextFl.enabled = opts.enabled;
+  else nextFl.enabled = true;
+  if (opts.anchor && ["corner_br", "composer_top", "free"].includes(opts.anchor)) {
+    nextFl.anchor = opts.anchor;
+  }
+  if (typeof opts.size === "number") nextFl.size = opts.size;
+  if (typeof opts.alpha === "number") nextFl.alpha = opts.alpha;
+  if (typeof opts.followAntigravity === "boolean") {
+    nextFl.followAntigravity = opts.followAntigravity;
+  }
+
+  const saved = writeState({ ...cur, floating: nextFl }, false);
+  if (nextFl.enabled === false) {
+    return { ok: true, enabled: false, anchor: nextFl.anchor, state: saved, message: "已隐藏桌面透明悬浮挂件。" };
+  }
+
+  const scriptPath = path.join(PLUGIN_ROOT, "bin", "floating-pet.pyw");
+  if (!fs.existsSync(scriptPath)) {
+    return { ok: false, message: `Missing floating pet script at ${scriptPath}` };
+  }
+  try {
+    const cmd = process.platform === "win32" ? "pythonw" : "python3";
+    const child = spawn(cmd, [scriptPath, `--anchor=${nextFl.anchor}`], {
+      detached: true,
+      stdio: "ignore",
+      windowsHide: false,
+    });
+    child.unref();
+    return { ok: true, enabled: true, anchor: nextFl.anchor, state: saved, message: "已启动桌面透明悬浮挂件！" };
+  } catch (err) {
+    return { ok: false, message: String(err?.message || err) };
+  }
+}
+
+const DSH_HTTP_BRIDGE_SCRIPT = `<script>
+/* Starlight Gemini Pet — DSH HTTP Bridge */
+(function () {
+  async function req(url, method, body) {
+    const opts = { method: method || "GET", headers: {} };
+    if (body !== undefined) {
+      opts.headers["content-type"] = "application/json";
+      opts.body = JSON.stringify(body);
+    }
+    const r = await fetch(url, opts);
+    return await r.json();
+  }
+  window.__AGY_MCP_BRIDGE__ = {
+    async init(callbacks) {
+      try {
+        const isDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
+        if (callbacks && callbacks.onHostContext) {
+          callbacks.onHostContext({
+            theme: isDark ? "dark" : "light",
+            containerDimensions: { maxHeight: 10000 },
+          });
+        }
+        return {
+          canMessage: true,
+          canServerTools: true,
+          async saveState(stateObj, forceReset) {
+            return await req("/gemini-pet/api/state", "POST", { state: stateObj, forceReset: !!forceReset });
+          },
+          async loadState() {
+            return await req("/gemini-pet/api/state", "GET");
+          },
+          async launchFloatingPet(opts) {
+            return await req("/gemini-pet/api/floating", "POST", opts || {});
+          },
+          async loadChatBundle() {
+            return await req("/gemini-pet/api/chat-bundle", "GET");
+          },
+          async saveChatConfig(config) {
+            return await req("/gemini-pet/api/chat-config", "POST", { config });
+          },
+          async chatWithPet(message) {
+            return await req("/gemini-pet/api/chat", "POST", { message });
+          },
+          async testApiConnection(config) {
+            return await req("/gemini-pet/api/test-api", "POST", { config });
+          },
+          async fetchModels(config) {
+            return await req("/gemini-pet/api/fetch-models", "POST", { config });
+          },
+          async getTelemetry() {
+            return await req("/gemini-pet/api/telemetry", "GET");
+          },
+          async resetApiUsage() {
+            return await req("/gemini-pet/api/reset-usage", "POST", {});
+          },
+          async manageChatSessions(opts) {
+            return await req("/gemini-pet/api/sessions", "POST", opts || { action: "list" });
+          },
+          async sendChat(text) {
+            await req("/gemini-pet/api/say", "POST", { text: String(text || ""), pose: "cheer" });
+            return true;
+          },
+        };
+      } catch (_) {
+        return null;
+      }
+    },
+  };
+})();
+</script>`;
+
+function buildDshAppHtml() {
+  let html = fs.readFileSync(APP_HTML_PATH, "utf8");
+  // Inject our DSH HTTP bridge right after the first bundled <script>...</script>
+  const firstEnd = html.indexOf("</script>");
+  if (firstEnd !== -1) {
+    const pos = firstEnd + "</script>".length;
+    html = html.slice(0, pos) + "\n" + DSH_HTTP_BRIDGE_SCRIPT + "\n" + html.slice(pos);
+  } else {
+    html = html.replace("</body>", DSH_HTTP_BRIDGE_SCRIPT + "\n</body>");
+  }
+  return html;
+}
+
+const TOOL_LABELS = {
+  bash: "敲命令",
+  sh: "敲命令",
+  pwsh: "跑脚本",
+  terminal: "开终端",
+  read: "读文件",
+  write: "写文件",
+  edit: "改代码",
+  str_replace_editor: "改代码",
+  glob: "找文件",
+  grep: "搜代码",
+  search: "搜代码",
+  web_search: "查资料",
+  fetch: "看网页",
+  subagent: "派帮手",
+  todo_write: "列清单",
+};
+
+export function apply(ctx, config = {}) {
+  if (config.enabled === false) return;
+
+  const live = {
+    activity: "idle", // idle | thinking | tool | approval | done | error
+    pose: "idle",
+    bubble: "",
+    bubbleUntil: 0,
+    toolName: "",
+    turnTools: 0,
+    turnStartedAt: 0,
+    contextWindow: 0,
+    lastTokens: 0,
+    openPanelSeq: 0,
+    openChatSeq: 0,
+    updatedAt: Date.now(),
+  };
+
+  function setBubble(text, pose = null, ms = 5500) {
+    live.bubble = String(text || "").slice(0, 140);
+    live.bubbleUntil = Date.now() + ms;
+    if (pose && ["idle", "pat", "poke", "eat", "sleep", "cheer"].includes(pose)) {
+      live.pose = pose;
+    }
+    live.updatedAt = Date.now();
+  }
+
+  // Subscribe to DSH durable session events so Gemini-chan reacts in real time!
+  ctx.on("session/event", (_session, event) => {
+    const data = event?.data ?? {};
+    live.updatedAt = Date.now();
+    switch (event?.type) {
+      case "turn/start":
+        live.activity = "thinking";
+        live.pose = "idle";
+        live.turnStartedAt = Date.now();
+        live.turnTools = 0;
+        live.toolName = "";
+        setBubble("正在认真帮主人思考中… ✨", "idle", 4000);
+        break;
+      case "tool/call": {
+        live.activity = "tool";
+        live.turnTools += 1;
+        const rawName = String(data.name || "工具");
+        const shortName = rawName.split("/").pop().split(":").pop();
+        live.toolName = TOOL_LABELS[shortName] || shortName;
+        setBubble(`正在「${live.toolName}」中… 🛠️`, "cheer", 4500);
+        break;
+      }
+      case "approval/asked":
+        live.activity = "approval";
+        setBubble("! 主人快来点批准一下嘛~", "poke", 18000);
+        break;
+      case "approval/decided":
+        live.activity = "thinking";
+        setBubble("收到批准，继续冲鸭！⚡", "cheer", 3000);
+        break;
+      case "request/context":
+        if (typeof data.contextWindow === "number" && data.contextWindow > 0) {
+          live.contextWindow = data.contextWindow;
+        }
+        break;
+      case "assistant/message":
+        if (data.usage && typeof data.usage.total_tokens === "number") {
+          live.lastTokens = data.usage.total_tokens;
+        }
+        break;
+      case "turn/end": {
+        const failed = data.reason === "error" || data.reason === "cancelled";
+        const secs = live.turnStartedAt
+          ? Math.max(1, Math.round((Date.now() - live.turnStartedAt) / 1000))
+          : 0;
+        live.turnStartedAt = 0;
+        live.activity = failed ? "error" : "done";
+        if (failed) {
+          setBubble("呜哇遇到一点小状况，我陪主人一起排查！", "poke", 6500);
+        } else {
+          const summary = live.turnTools
+            ? `搞定啦！用了 ${secs}s 跑了 ${live.turnTools} 个工具，快摸头奖励我 ✨`
+            : `回答完成啦！摸摸我的狐耳嘛 ♡`;
+          setBubble(summary, "cheer", 6500);
+        }
+        setTimeout(() => {
+          if (live.activity === "done" || live.activity === "error") {
+            live.activity = "idle";
+            live.pose = "idle";
+            live.updatedAt = Date.now();
+          }
+        }, 7000);
+        break;
+      }
+      default:
+        break;
+    }
+  });
+
+  // Register DSH slash command: /gemini-pet [open|chat|float|status]
+  ctx.effect(() =>
+    ctx.commands.register({
+      name: "gemini-pet",
+      description: "打开或控制星芒异瞳狐耳 Gemini 娘小宠物（/gemini-pet [open|chat|float|status]）",
+      handler: async (_ctx, rawArgs) => {
+        const sub = String(rawArgs || "").trim().toLowerCase();
+        const st = readState();
+        if (sub === "status") {
+          return {
+            kind: "success",
+            text: `✨ Gemini 娘 Lv.${st.level} · ${st.coins} 星币 | 饱食 ${Math.round(st.hunger)}% · 精力 ${Math.round(st.energy)}% · 心情 ${Math.round(st.mood)}%${st.sulking ? " · 💢生小气中" : ""}`,
+          };
+        }
+        if (sub === "float") {
+          const r = controlFloatingDesktopPet({ enabled: true, anchor: "corner_br" });
+          return { kind: r.ok ? "success" : "error", text: r.message };
+        }
+        if (sub === "chat") {
+          live.openChatSeq += 1;
+          live.openPanelSeq += 1;
+          setBubble("主人来找我聊天啦~ 💬", "cheer", 4000);
+          return { kind: "success", text: `已为你展开 Gemini 娘完整互动面板与聊天室（Lv.${st.level} · ${st.coins} 星币）✨` };
+        }
+        live.openPanelSeq += 1;
+        setBubble("Gemini 娘报道！来摸摸头或逛商店吧 ✨", "cheer", 4000);
+        return { kind: "success", text: `已为你展开 Gemini 娘小宠物面板（Lv.${st.level} · ${st.coins} 星币）✨` };
+      },
+    })
+  );
+
+  // Register DSH agent tool: gemini_pet_say
+  ctx.effect(() =>
+    ctx.tools.register({
+      name: "gemini_pet_say",
+      description:
+        "Make the Starlight Gemini-chan pet in DeepSeek Harness say a short friendly message and perform a pose (idle/pat/poke/eat/sleep/cheer).",
+      parameters: {
+        type: "object",
+        properties: {
+          text: { type: "string", description: "Short friendly message for Gemini-chan's speech bubble" },
+          pose: {
+            type: "string",
+            enum: ["idle", "pat", "poke", "eat", "sleep", "cheer"],
+            description: "Optional pose to show",
+          },
+        },
+        required: ["text"],
+      },
+      output: {
+        schema: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            said: { type: "string" },
+            pose: { type: "string" },
+          },
+          required: ["said"],
+        },
+        render: (_args, value) => [{ type: "text", text: `✨ Gemini 娘说：${value?.said ?? ""}` }],
+      },
+      async execute(args) {
+        const text = String(args?.text || "").slice(0, 140);
+        const pose = args?.pose || "cheer";
+        setBubble(text, pose, 7000);
+        return { said: text, pose };
+      },
+    })
+  );
+
+  // Register DSH agent tool: gemini_pet_open
+  ctx.effect(() =>
+    ctx.tools.register({
+      name: "gemini_pet_open",
+      description:
+        "Open the interactive Starlight Gemini-chan Pet panel inside DeepSeek Harness, or launch/hide the Windows transparent floating pet.",
+      parameters: {
+        type: "object",
+        properties: {
+          mode: {
+            type: "string",
+            enum: ["panel", "floating", "hide_floating"],
+            description: "panel = open full interactive card in DSH; floating = launch Windows transparent pet; hide_floating = hide floating pet",
+          },
+        },
+      },
+      output: {
+        schema: {
+          type: "object",
+          additionalProperties: false,
+          properties: {
+            ok: { type: "boolean" },
+            message: { type: "string" },
+          },
+          required: ["ok", "message"],
+        },
+        render: (_args, value) => [{ type: "text", text: String(value?.message ?? "") }],
+      },
+      async execute(args) {
+        const mode = args?.mode || "panel";
+        const st = readState();
+        if (mode === "floating") {
+          const r = controlFloatingDesktopPet({ enabled: true, anchor: "corner_br" });
+          return { ok: !!r.ok, message: r.message };
+        }
+        if (mode === "hide_floating") {
+          const r = controlFloatingDesktopPet({ enabled: false });
+          return { ok: !!r.ok, message: r.message };
+        }
+        live.openPanelSeq += 1;
+        setBubble("完整互动面板已展开，快跟我玩吧 ✨", "cheer", 4500);
+        return {
+          ok: true,
+          message: `已在 DeepSeek Harness 内打开 Gemini 娘小宠物面板（Lv.${st.level} · ${st.coins} 星币）✨`,
+        };
+      },
+    })
+  );
+
+  // Register DSH skill
+  ctx.effect(() =>
+    ctx.skills.register({
+      name: "starlight-gemini-pet",
+      description:
+        "打开并互动星芒异瞳狐耳 Gemini 娘小宠物（支持 DSH 界面内嵌悬浮与完整养成/换装/商店/多 API 聊天/观测台，与 Antigravity 共享全局存档）。",
+      whenToUse: "当用户提到打开小宠物、召唤 Gemini 娘、让小宠物说话、查看小宠物等级或启动悬浮桌宠时使用。",
+      content: [
+        "# Starlight Gemini Pet (DSH Native)",
+        "- 打开完整互动面板：调用 `gemini_pet_open`（`mode: \"panel\"`）或让用户输入 `/gemini-pet`。",
+        "- 让 Gemini 娘冒气泡播报/撒娇：调用 `gemini_pet_say`（`text`, `pose`）。",
+        "- 启动或隐藏 Windows 独立透明悬浮桌宠：调用 `gemini_pet_open`（`mode: \"floating\"` 或 `\"hide_floating\"`）。",
+        "- 存档路径：`~/.gemini/config/starlight-gemini-pet-data/pet_state.json`（与 Antigravity 全局互通）。",
+      ].join("\n"),
+    })
+  );
+
+  const sendJson = (res, code, body) => {
+    res.writeHead(code, {
+      "content-type": "application/json; charset=utf-8",
+      "cache-control": "no-store",
+    });
+    res.end(JSON.stringify(body));
+  };
+
+  const BODY_LIMIT = 512 * 1024;
+  const readBody = (req, res) =>
+    new Promise((resolve) => {
+      if (Number(req.headers["content-length"] ?? 0) > BODY_LIMIT) {
+        sendJson(res, 413, { error: "body too large" });
+        resolve(null);
+        return;
+      }
+      let raw = "";
+      let overflow = false;
+      req.on("data", (chunk) => {
+        raw += chunk;
+        if (raw.length > BODY_LIMIT) {
+          overflow = true;
+          raw = "";
+        }
+      });
+      req.on("end", () => {
+        if (overflow) {
+          sendJson(res, 413, { error: "body too large" });
+          resolve(null);
+          return;
+        }
+        try {
+          resolve(JSON.parse(raw || "{}"));
+        } catch {
+          resolve({});
+        }
+      });
+    });
+
+  const serveAsset = (req, res) => {
+    const prefix = "/gemini-pet/assets/";
+    if (!req.url || !req.url.startsWith(prefix)) {
+      return sendJson(res, 400, { error: "bad path" });
+    }
+    let rel;
+    try {
+      rel = decodeURIComponent(req.url.slice(prefix.length).split("?")[0]);
+    } catch {
+      return sendJson(res, 400, { error: "bad encoding" });
+    }
+    const base = ASSETS_DIR.endsWith(path.sep) ? ASSETS_DIR : ASSETS_DIR + path.sep;
+    const resolved = path.normalize(path.join(ASSETS_DIR, rel));
+    if (!resolved.startsWith(base)) return sendJson(res, 403, { error: "forbidden" });
+    fs.stat(resolved, (err, stat) => {
+      if (err || !stat.isFile()) return sendJson(res, 404, { error: "not found" });
+      res.writeHead(200, {
+        "content-type": MIME[path.extname(resolved).toLowerCase()] || "application/octet-stream",
+        "content-length": stat.size,
+        "cache-control": "public, max-age=3600",
+      });
+      fs.createReadStream(resolved).pipe(res);
+    });
+  };
+
+  // Mount HTTP endpoints on DSH webServer
+  ctx.effect(() => {
+    const disposers = [
+      ctx.webServer.register({
+        kind: "exact",
+        path: "/gemini-pet/app",
+        handler: (_req, res) => {
+          try {
+            const html = buildDshAppHtml();
+            res.writeHead(200, {
+              "content-type": "text/html; charset=utf-8",
+              "cache-control": "no-store",
+            });
+            res.end(html);
+          } catch (err) {
+            sendJson(res, 500, { error: String(err?.message || err) });
+          }
+        },
+      }),
+      ctx.webServer.register({
+        kind: "exact",
+        path: "/gemini-pet/api/state",
+        handler: async (req, res) => {
+          if (req.method === "POST") {
+            const body = await readBody(req, res);
+            if (body === null) return;
+            const saved = writeState(body.state || body, !!body.forceReset);
+            return sendJson(res, 200, saved);
+          }
+          return sendJson(res, 200, readState());
+        },
+      }),
+      ctx.webServer.register({
+        kind: "exact",
+        path: "/gemini-pet/api/pat",
+        handler: async (req, res) => {
+          if (req.method !== "POST") return sendJson(res, 405, { error: "POST only" });
+          const cur = readState();
+          const wasSulking = !!cur.sulking;
+          cur.sulking = false;
+          cur.lastInteractAt = Date.now();
+          cur.mood = Math.min(100, (cur.mood || 0) + (cur.hunger < 10 || cur.energy < 10 ? 2 : 6));
+          cur.coins = (cur.coins || 0) + 3;
+          cur.xp = (cur.xp || 0) + 9;
+          cur.stats = cur.stats || {};
+          cur.stats.pats = (cur.stats.pats || 0) + 1;
+          cur.stats.coinsEarned = (cur.stats.coinsEarned || 0) + 3;
+          const need = 80 + ((cur.level || 1) - 1) * 35;
+          if (cur.xp >= need && (cur.level || 1) < 12) {
+            cur.xp -= need;
+            cur.level = (cur.level || 1) + 1;
+          }
+          const saved = writeState(cur, false);
+          const line = wasSulking
+            ? "哼…看在摸头这么温柔的份上，原谅你啦 ♡ (+3🪙)"
+            : cur.hunger < 15
+              ? "唔…摸头很舒服，但肚子快饿扁啦，双击打开面板喂我吧 🍚"
+              : cur.energy < 15
+                ? "唔喵…有点困啦，双击面板哄我补觉好不好 💤"
+                : "呼噜呼噜~ 主人摸头最舒服啦 ♡ (+3🪙)";
+          setBubble(line, "pat", 3600);
+          return sendJson(res, 200, { ok: true, state: saved, line });
+        },
+      }),
+      ctx.webServer.register({
+        kind: "exact",
+        path: "/gemini-pet/api/say",
+        handler: async (req, res) => {
+          if (req.method !== "POST") return sendJson(res, 405, { error: "POST only" });
+          const body = await readBody(req, res);
+          if (body === null) return;
+          setBubble(body.text || "✨", body.pose || "cheer", Number(body.ms) || 5000);
+          return sendJson(res, 200, { ok: true });
+        },
+      }),
+      ctx.webServer.register({
+        kind: "exact",
+        path: "/gemini-pet/api/dsh-live",
+        handler: (_req, res) => {
+          const st = readState();
+          const now = Date.now();
+          const bubble = live.bubbleUntil > now ? live.bubble : "";
+          const pose = live.bubbleUntil > now ? live.pose : st.sulking ? "poke" : "idle";
+          const contextPct =
+            live.contextWindow > 0 && live.lastTokens > 0
+              ? Math.min(100, Math.round((100 * live.lastTokens) / live.contextWindow))
+              : null;
+          sendJson(res, 200, {
+            state: st,
+            live: {
+              activity: live.activity,
+              pose,
+              bubble,
+              toolName: live.toolName,
+              contextPct,
+              openPanelSeq: live.openPanelSeq,
+              openChatSeq: live.openChatSeq,
+            },
+            t: now,
+          });
+        },
+      }),
+      ctx.webServer.register({
+        kind: "exact",
+        path: "/gemini-pet/api/floating",
+        handler: async (req, res) => {
+          if (req.method !== "POST") return sendJson(res, 405, { error: "POST only" });
+          const body = await readBody(req, res);
+          if (body === null) return;
+          return sendJson(res, 200, controlFloatingDesktopPet(body || {}));
+        },
+      }),
+      ctx.webServer.register({
+        kind: "exact",
+        path: "/gemini-pet/api/chat-bundle",
+        handler: (_req, res) => {
+          const rawConfig = readApiConfig();
+          const { config: clientCfg, envApis } = buildClientConfig(rawConfig);
+          const sessionState = manageChatSessions({ action: "list" });
+          sendJson(res, 200, {
+            config: clientCfg,
+            envApis,
+            presets: PROVIDER_PRESETS,
+            sessionState,
+          });
+        },
+      }),
+      ctx.webServer.register({
+        kind: "exact",
+        path: "/gemini-pet/api/chat-config",
+        handler: async (req, res) => {
+          if (req.method !== "POST") return sendJson(res, 405, { error: "POST only" });
+          const body = await readBody(req, res);
+          if (body === null) return;
+          const saved = saveApiConfig(body.config || {});
+          const { config: clientCfg, envApis } = buildClientConfig(saved);
+          const sessionState = manageChatSessions({ action: "list" });
+          sendJson(res, 200, { ok: true, config: clientCfg, envApis, sessionState });
+        },
+      }),
+      ctx.webServer.register({
+        kind: "exact",
+        path: "/gemini-pet/api/chat",
+        handler: async (req, res) => {
+          if (req.method !== "POST") return sendJson(res, 405, { error: "POST only" });
+          const body = await readBody(req, res);
+          if (body === null) return;
+          const petState = readState();
+          const result = await chatWithPet({ message: body.message, petState });
+          sendJson(res, 200, result);
+        },
+      }),
+      ctx.webServer.register({
+        kind: "exact",
+        path: "/gemini-pet/api/test-api",
+        handler: async (req, res) => {
+          if (req.method !== "POST") return sendJson(res, 405, { error: "POST only" });
+          const body = await readBody(req, res);
+          if (body === null) return;
+          const result = await testApiConnection(body.config || null);
+          sendJson(res, 200, result);
+        },
+      }),
+      ctx.webServer.register({
+        kind: "exact",
+        path: "/gemini-pet/api/fetch-models",
+        handler: async (req, res) => {
+          if (req.method !== "POST") return sendJson(res, 405, { error: "POST only" });
+          const body = await readBody(req, res);
+          if (body === null) return;
+          const result = await fetchProviderModels(body.config || null);
+          sendJson(res, 200, result);
+        },
+      }),
+      ctx.webServer.register({
+        kind: "exact",
+        path: "/gemini-pet/api/sessions",
+        handler: async (req, res) => {
+          if (req.method !== "POST") return sendJson(res, 405, { error: "POST only" });
+          const body = await readBody(req, res);
+          if (body === null) return;
+          const result = manageChatSessions({
+            action: body.action || "list",
+            sessionId: body.sessionId,
+            title: body.title,
+          });
+          sendJson(res, 200, result);
+        },
+      }),
+      ctx.webServer.register({
+        kind: "exact",
+        path: "/gemini-pet/api/telemetry",
+        handler: async (_req, res) => {
+          const snap = await getTelemetry();
+          sendJson(res, 200, snap);
+        },
+      }),
+      ctx.webServer.register({
+        kind: "exact",
+        path: "/gemini-pet/api/reset-usage",
+        handler: async (req, res) => {
+          if (req.method !== "POST") return sendJson(res, 405, { error: "POST only" });
+          resetApiUsage();
+          const snap = await getTelemetry();
+          sendJson(res, 200, snap);
+        },
+      }),
+      ctx.webServer.register({
+        kind: "prefix",
+        path: "/gemini-pet/assets",
+        handler: serveAsset,
+      }),
+    ];
+    return () => disposers.forEach((d) => d && d());
+  });
+}

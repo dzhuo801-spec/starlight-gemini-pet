@@ -1,8 +1,8 @@
 {
   "name": "starlight-gemini-pet",
   "displayName": "Starlight Gemini Pet",
-  "version": "5.0.0",
-  "description": "星芒异瞳狐耳 Gemini 娘 AI 电子宠物 v5.0：自动识别多套环境变量 API 并支持聊天内秒切与全模型实时拉取（DeepSeek/Gemini/OpenAI/硅基流动/Kimi/通义/智谱/OpenRouter/Groq/xAI/Ollama，Key 不落盘）；内置反重力额度与本对话 API Token/费用观测台、真实精力/饱食度/主动搭话生小气机制、商店换装打工；支持窗口右下角、输入框上方与对话/侧栏内嵌三位置切换，跨工作区全局存档永不掉级。",
+  "version": "5.1.0",
+  "description": "星芒异瞳狐耳 Gemini 娘 AI 电子宠物 v5.1（双平台原生支持：Antigravity MCP App + DeepSeek Harness 原生插件）：自动识别多套环境变量 API 并支持聊天内秒切与全模型实时拉取；内置反重力额度与 API Token/费用观测台、真实体力/情绪/主动搭话生小气、商店换装打工；DSH 桌面端原生悬浮并实时响应 Agent 任务，跨工具共享全局存档永不掉级。",
   "author": "dzhuo801-spec",
   "homepage": "https://github.com/dzhuo801-spec/starlight-gemini-pet#readme",
   "repository": "https://github.com/dzhuo801-spec/starlight-gemini-pet",

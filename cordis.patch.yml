@@ -1,0 +1,7 @@
+# Starlight Gemini Pet — DeepSeek Harness (DSH) bundle patch
+# Install via:
+#   dsh plugin --profile desktop add link:<path>
+#   or: dsh plugin --profile web add github:dzhuo801-spec/starlight-gemini-pet
+- insert:
+    - id: starlight-gemini-pet
+      name: dsh-starlight-gemini-pet
