@@ -1,0 +1,1710 @@
+#!/usr/bin/env python3
+"""
+Starlight Gemini Pet v3.1 — Native Transparent Antigravity-Tracked Floating Pet
+Supports ALL THREE placements requested by the user:
+  - 图2位置 (anchor="corner_br"):    Flush bottom-right corner of the Antigravity window (like Fumo / Neko HUD)
+  - 图3位置 (anchor="composer_top"): Perched directly above Antigravity's chat input composer box
+  - 自由位置 (anchor="free"):         Anywhere on screen, freely draggable
+  - 图4位置:                         Inline inside Antigravity conversation / sidebar (live-synced via pet_state.json)
+
+Zero third-party dependencies (stock Python 3 tkinter + ctypes Win32 + pre-rendered pose & 8-outfit PNGs).
+Single-instance PID lock + 250ms live bidirectional sync with ~/.gemini/config/starlight-gemini-pet-data/pet_state.json.
+"""
+import ctypes
+import ctypes.wintypes as wt
+import json
+import math
+import os
+import random
+import re
+import subprocess
+import sys
+import threading
+import time
+import tkinter as tk
+import urllib.error
+import urllib.parse
+import urllib.request
+
+# Enable Per-Monitor DPI Awareness BEFORE creating Tk so sizes & window coords match Antigravity 1:1!
+if sys.platform == "win32":
+    try:
+        ctypes.windll.shcore.SetProcessDpiAwareness(2)
+    except Exception:
+        try:
+            ctypes.windll.user32.SetProcessDPIAware()
+        except Exception:
+            pass
+
+PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SPRITE_DIR = os.path.join(PLUGIN_ROOT, "assets", "sprites")
+OUTFIT_DIR = os.path.join(PLUGIN_ROOT, "assets", "outfits")
+GLOBAL_DIR = os.path.join(os.path.expanduser("~"), ".gemini", "config", "starlight-gemini-pet-data")
+STATE_FILE = os.path.join(GLOBAL_DIR, "pet_state.json")
+API_CONFIG_FILE = os.path.join(GLOBAL_DIR, "api_config.json")
+CHAT_HISTORY_FILE = os.path.join(GLOBAL_DIR, "chat_history.json")
+API_USAGE_FILE = os.path.join(GLOBAL_DIR, "api_usage.json")
+TELEMETRY_SNAPSHOT_FILE = os.path.join(GLOBAL_DIR, "telemetry_snapshot.json")
+PID_FILE = os.path.join(GLOBAL_DIR, "floating.pid")
+QUICK_CHAT_PID_FILE = os.path.join(GLOBAL_DIR, "quick_chat.pid")
+USD_TO_CNY = 7.25
+
+PY_PRICING_RULES = [
+    (re.compile(r"deepseek-reasoner|deepseek-r1", re.I), 0.55, 0.14, 2.19),
+    (re.compile(r"deepseek-chat|deepseek-v3", re.I), 0.27, 0.07, 1.10),
+    (re.compile(r"gemini-3\.1-pro|gemini-3-pro", re.I), 2.00, 0.50, 12.00),
+    (re.compile(r"gemini-3.*flash", re.I), 0.30, 0.075, 2.50),
+    (re.compile(r"gemini-2\.5-pro", re.I), 1.25, 0.3125, 10.00),
+    (re.compile(r"gemini-2\.5-flash-lite", re.I), 0.10, 0.025, 0.40),
+    (re.compile(r"gemini-2\.5-flash", re.I), 0.15, 0.0375, 0.60),
+    (re.compile(r"gemini-2\.0-flash", re.I), 0.10, 0.025, 0.40),
+    (re.compile(r"gemini-", re.I), 0.25, 0.06, 1.00),
+    (re.compile(r"gpt-5-nano", re.I), 0.05, 0.005, 0.40),
+    (re.compile(r"gpt-5-mini", re.I), 0.25, 0.025, 2.00),
+    (re.compile(r"gpt-5", re.I), 1.25, 0.125, 10.00),
+    (re.compile(r"gpt-4\.1-mini", re.I), 0.40, 0.10, 1.60),
+    (re.compile(r"gpt-4\.1", re.I), 2.00, 0.50, 8.00),
+    (re.compile(r"gpt-4o-mini", re.I), 0.15, 0.075, 0.60),
+    (re.compile(r"gpt-4o", re.I), 2.50, 1.25, 10.00),
+    (re.compile(r"o4-mini|o3-mini", re.I), 1.10, 0.275, 4.40),
+    (re.compile(r"\bo3\b", re.I), 2.00, 0.50, 8.00),
+    (re.compile(r"claude.*opus", re.I), 15.00, 1.50, 75.00),
+    (re.compile(r"claude.*sonnet", re.I), 3.00, 0.30, 15.00),
+    (re.compile(r"claude.*haiku", re.I), 0.80, 0.08, 4.00),
+    (re.compile(r"kimi-k2", re.I), 0.60, 0.15, 2.50),
+    (re.compile(r"qwen3-max|qwen-max", re.I), 1.60, 0.40, 6.40),
+    (re.compile(r"qwen-plus|qwq-plus", re.I), 0.40, 0.10, 1.20),
+    (re.compile(r"glm-4.*flash|glm-z1-flash", re.I), 0.0, 0.0, 0.0),
+    (re.compile(r"glm-4\.5|glm-4-plus", re.I), 0.60, 0.15, 2.20),
+]
+
+PROACTIVE_PROMPTS = [
+    "主人主人~ 写代码累不累呀？点我摸摸狐耳嘛 ♡（不理我会生小气哦）",
+    "呐呐~ 陪我聊两句嘛！双击就能直接打字聊天 ✨",
+    "好无聊呀~ 喂我颗星芒糖或者摸摸头好不好？",
+    "主人一直在看屏幕，都不理 Gemini 娘了嘛… 🥺",
+    "我刚刚练了蓬松狐尾摇摆！快点我夸夸我！",
+]
+SULK_MUMBLES = [
+    "哼…背过身不看你了，叫你半天都不理我 (｀へ´)",
+    "还在生小气中！除非摸头、喂零食或找我聊天，不然不原谅！",
+    "鼓腮帮子生气中…（心情在往下掉哦）💢",
+]
+
+
+def py_estimate_tokens(texts):
+    tot = 0
+    for t in texts:
+        s = str(t or "")
+        cjk = sum(1 for ch in s if ord(ch) > 255)
+        tot += int(math.ceil(cjk * 0.72 + (len(s) - cjk) * 0.28)) + 6
+    return tot
+
+
+def py_calc_cost(model_name, inp, cached, out, is_local=False):
+    if is_local:
+        return 0.0, 0.0
+    p_in, p_ca, p_out = 0.50, 0.125, 1.50
+    for rgx, r_in, r_ca, r_out in PY_PRICING_RULES:
+        if rgx.search(str(model_name or "")):
+            p_in, p_ca, p_out = r_in, r_ca, r_out
+            break
+    ca = max(0, min(inp, cached))
+    usd = ((max(0, inp - ca) * p_in) + (ca * p_ca) + (max(0, out) * p_out)) / 1_000_000.0
+    return round(usd, 6), round(usd * USD_TO_CNY, 5)
+
+
+def record_py_api_usage(model_name, provider, usage):
+    ledger = {"totalCalls": 0, "inputTokens": 0, "cachedTokens": 0, "outputTokens": 0, "reasoningTokens": 0, "totalTokens": 0, "totalCostUsd": 0.0, "byModel": {}, "updatedAt": int(time.time() * 1000)}
+    try:
+        if os.path.exists(API_USAGE_FILE):
+            ledger.update(json.load(open(API_USAGE_FILE, "r", encoding="utf-8")))
+    except Exception:
+        pass
+    inp = int(usage.get("input", 0))
+    ca = int(usage.get("cached", 0))
+    out = int(usage.get("output", 0))
+    reas = int(usage.get("reasoning", 0))
+    tot = max(inp + out, int(usage.get("total", 0)))
+    usd = float(usage.get("costUsd", 0.0))
+    ledger["totalCalls"] = int(ledger.get("totalCalls", 0)) + 1
+    ledger["inputTokens"] = int(ledger.get("inputTokens", 0)) + inp
+    ledger["cachedTokens"] = int(ledger.get("cachedTokens", 0)) + ca
+    ledger["outputTokens"] = int(ledger.get("outputTokens", 0)) + out
+    ledger["reasoningTokens"] = int(ledger.get("reasoningTokens", 0)) + reas
+    ledger["totalTokens"] = int(ledger.get("totalTokens", 0)) + tot
+    ledger["totalCostUsd"] = round(float(ledger.get("totalCostUsd", 0.0)) + usd, 6)
+    ledger["updatedAt"] = int(time.time() * 1000)
+    bm = ledger.setdefault("byModel", {})
+    key = str(model_name or "unknown")
+    cur = bm.get(key) or {"model": key, "provider": provider or "", "calls": 0, "inputTokens": 0, "cachedTokens": 0, "outputTokens": 0, "totalTokens": 0, "costUsd": 0.0}
+    cur["calls"] += 1
+    cur["inputTokens"] += inp
+    cur["cachedTokens"] += ca
+    cur["outputTokens"] += out
+    cur["totalTokens"] += tot
+    cur["costUsd"] = round(float(cur.get("costUsd", 0.0)) + usd, 6)
+    bm[key] = cur
+    os.makedirs(GLOBAL_DIR, exist_ok=True)
+    tmp = f"{API_USAGE_FILE}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(ledger, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, API_USAGE_FILE)
+
+
+def load_telemetry_summary():
+    """Read Antigravity quota + active session & global API cost summary."""
+    agy_text = ""
+    addr = str(os.environ.get("ANTIGRAVITY_LS_ADDRESS") or "").strip()
+    csrf = str(os.environ.get("ANTIGRAVITY_CSRF_TOKEN") or "").strip()
+    if addr and csrf:
+        try:
+            base = addr if addr.startswith(("http://", "https://")) else f"http://{addr}"
+            req = urllib.request.Request(
+                f"{base}/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary",
+                data=b"{}",
+                headers={"Content-Type": "application/json", "x-codeium-csrf-token": csrf},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=3) as resp:
+                qdata = json.loads(resp.read().decode("utf-8"))
+            groups = (qdata.get("response") or qdata).get("groups") or []
+            parts = []
+            for g in groups[:2]:
+                nm = "Gemini" if "gemini" in str(g.get("displayName", "")).lower() else "Claude/GPT"
+                b_str = []
+                for b in g.get("buckets") or []:
+                    w = "5h" if b.get("window") == "5h" else ("周" if b.get("window") == "weekly" else b.get("window", ""))
+                    pct = round(float(b.get("remainingFraction", 0)) * 100, 1)
+                    b_str.append(f"{w}:{pct}%")
+                if b_str:
+                    parts.append(f"{nm}({' '.join(b_str)})")
+            agy_text = " · ".join(parts)
+        except Exception:
+            pass
+    if not agy_text and os.path.exists(TELEMETRY_SNAPSHOT_FILE):
+        try:
+            snap = json.load(open(TELEMETRY_SNAPSHOT_FILE, "r", encoding="utf-8"))
+            agy = snap.get("antigravity") or {}
+            if agy.get("available"):
+                parts = []
+                for g in (agy.get("groups") or [])[:2]:
+                    nm = "Gemini" if "gemini" in str(g.get("name", "")).lower() else "Claude/GPT"
+                    b_str = [f"{'5h' if b.get('window')=='5h' else '周'}:{b.get('remainingPct', 0)}%" for b in (g.get("buckets") or [])]
+                    if b_str:
+                        parts.append(f"{nm}({' '.join(b_str)})")
+                agy_text = " · ".join(parts)
+        except Exception:
+            pass
+
+    sess_tok, sess_usd = 0, 0.0
+    try:
+        if os.path.exists(CHAT_HISTORY_FILE):
+            hd = json.load(open(CHAT_HISTORY_FILE, "r", encoding="utf-8"))
+            ss = next((s for s in hd.get("sessions", []) if s.get("id") == hd.get("activeSessionId")), (hd.get("sessions") or [{}])[0])
+            for m in ss.get("messages", []):
+                u = m.get("usage") if isinstance(m, dict) else None
+                if u:
+                    sess_tok += int(u.get("total", 0))
+                    sess_usd += float(u.get("costUsd", 0.0))
+    except Exception:
+        pass
+    glob_tok, glob_usd = 0, 0.0
+    try:
+        if os.path.exists(API_USAGE_FILE):
+            gu = json.load(open(API_USAGE_FILE, "r", encoding="utf-8"))
+            glob_tok = int(gu.get("totalTokens", 0))
+            glob_usd = float(gu.get("totalCostUsd", 0.0))
+    except Exception:
+        pass
+    return {
+        "agyText": agy_text,
+        "sessTok": sess_tok,
+        "sessUsd": round(sess_usd, 5),
+        "sessCny": round(sess_usd * USD_TO_CNY, 4),
+        "globTok": glob_tok,
+        "globUsd": round(glob_usd, 5),
+        "globCny": round(glob_usd * USD_TO_CNY, 4),
+    }
+
+TRANS_COLOR = "#010203"
+SIZES = [100, 125, 150, 175, 200, 230, 260, 300]
+TITLES = [
+    "初遇星光", "软萌狐耳", "星糖搭档", "代码小棉袄", "傲娇粘人精",
+    "灵感捕手", "深夜伴读官", "星河密友", "异瞳双星", "永恒星海契约",
+]
+FOODS = [
+    ("rice", "🍚 香喷大米", True, 22, 5, 3, 6, "啊呜~ 热腾腾的大米真香！🍚"),
+    ("candy", "⭐ 星芒糖", False, 10, 18, 4, 14, "咔嚓~ 星芒糖甜甜的 ⭐"),
+    ("fish", "🐟 小鱼干", False, 22, 15, 6, 15, "小鱼干！！狐耳雷达全开喵~ 🐟"),
+    ("daifuku", "🍓 草莓大福", False, 20, 26, 10, 20, "软糯糯的草莓大福超幸福 🍓"),
+    ("boba", "🧋 星云奶茶", False, 16, 28, 22, 24, "咕嘟咕嘟~ 星云奶茶最好喝 🧋"),
+    ("cake", "🍰 莓果千层", False, 35, 32, 15, 30, "莓果千层蛋糕！和左瞳超搭 🍰"),
+    ("sushi", "🍣 三文鱼寿司", False, 48, 28, 25, 38, "豪华三文鱼寿司！太美味啦 🍣"),
+    ("sundae", "🌌 银河圣代", False, 40, 50, 40, 60, "传说中的银河圣代！！感动到转圈 🌌✨"),
+]
+OUTFIT_NAMES = {
+    "classic": "✨ 经典星芒",
+    "berry": "🎀 莓果蝴蝶结",
+    "crown": "👑 星河小皇冠",
+    "witch": "🌙 星空魔女帽",
+    "headphones": "🎧 星云猫耳耳机",
+    "foxmask": "🌸 樱花狐面具",
+    "halo": "😇 圣光星环",
+    "goggles": "👓 赛博护目镜",
+}
+JOBS = [
+    ("bug", "💻 捉 Bug 兼职 (20s → +35🪙)", 20, 12, 35, 12),
+    ("stream", "🌟 星光直播 (40s → +75🪙)", 40, 22, 75, 25),
+    ("cafe", "☕ 狐耳女仆咖啡厅 (60s → +125🪙)", 60, 32, 125, 42),
+]
+
+DEFAULT_FLOATING = {
+    "enabled": True,
+    "anchor": "corner_br",     # "corner_br" (图2右下角) | "composer_top" (图3输入框上方) | "free" (自由拖拽)
+    "size": 175,
+    "alpha": 1.0,
+    "followAntigravity": True,
+    "brOffsetX": 8,            # logical px from Antigravity right edge
+    "brOffsetY": 8,            # logical px from Antigravity bottom edge
+    "composerOffsetX": 96,     # logical px right of Antigravity window center (aligns to chat column!)
+    "composerOffsetY": 124,    # logical px above Antigravity bottom edge (perches right above input box!)
+    "freeX": None,
+    "freeY": None,
+}
+
+
+def default_state():
+    return {
+        "schemaVersion": 3,
+        "hunger": 82, "mood": 86, "energy": 92, "level": 1, "xp": 10, "coins": 120,
+        "outfit": "classic", "unlockedOutfits": ["classic"], "unlockedToys": ["yarn", "wand"],
+        "inventory": {"candy": 2, "fish": 1, "daifuku": 0, "boba": 0, "cake": 0, "sushi": 0, "sundae": 0, "coffee": 0},
+        "lastDailyClaim": "",
+        "displayMode": "full",
+        "layout": {"scale": 100, "posX": 50, "posY": 0, "corner": "center", "opacity": 100},
+        "floating": dict(DEFAULT_FLOATING),
+        "stats": {"pats": 0, "pokes": 0, "feeds": 0, "maxCombo": 0, "focusMins": 0, "jobsDone": 0, "coinsEarned": 120},
+    }
+
+
+def load_global_state():
+    st = default_state()
+    try:
+        if os.path.exists(STATE_FILE):
+            with open(STATE_FILE, "r", encoding="utf-8") as f:
+                data = json.load(f)
+            if isinstance(data, dict):
+                st.update(data)
+                fl = dict(DEFAULT_FLOATING)
+                if isinstance(data.get("floating"), dict):
+                    fl.update(data["floating"])
+                st["floating"] = fl
+                inv = dict(default_state()["inventory"])
+                if isinstance(data.get("inventory"), dict):
+                    inv.update(data["inventory"])
+                st["inventory"] = inv
+                if not isinstance(st.get("unlockedOutfits"), list):
+                    st["unlockedOutfits"] = ["classic"]
+                elif "classic" not in st["unlockedOutfits"]:
+                    st["unlockedOutfits"].insert(0, "classic")
+    except Exception:
+        pass
+    return st
+
+
+def save_global_state(patch_fn):
+    os.makedirs(GLOBAL_DIR, exist_ok=True)
+    st = load_global_state()
+    patch_fn(st)
+    st["updatedAt"] = int(time.time() * 1000)
+    tmp = f"{STATE_FILE}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(st, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, STATE_FILE)
+    return st
+
+
+def is_pid_alive(pid):
+    if not pid or pid <= 0 or pid == os.getpid():
+        return False
+    if sys.platform == "win32":
+        kernel32 = ctypes.windll.kernel32
+        PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+        h = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, int(pid))
+        if not h:
+            return False
+        code = wt.DWORD()
+        ok = kernel32.GetExitCodeProcess(h, ctypes.byref(code))
+        kernel32.CloseHandle(h)
+        return bool(ok and code.value == 259)  # STILL_ACTIVE = 259
+    try:
+        os.kill(pid, 0)
+        return True
+    except OSError:
+        return False
+
+
+ENV_API_CATALOG = [
+    ("DEEPSEEK_API_KEY", "deepseek", "DeepSeek", "openai", ("DEEPSEEK_BASE_URL", "DEEPSEEK_API_BASE"), "https://api.deepseek.com/v1", ("DEEPSEEK_MODEL",), "deepseek-chat"),
+    ("SILICONFLOW_API_KEY", "siliconflow", "硅基流动", "openai", ("SILICONFLOW_BASE_URL",), "https://api.siliconflow.cn/v1", ("SILICONFLOW_MODEL",), "deepseek-ai/DeepSeek-V3"),
+    ("MOONSHOT_API_KEY", "kimi", "Kimi", "openai", ("MOONSHOT_BASE_URL", "KIMI_BASE_URL"), "https://api.moonshot.cn/v1", ("MOONSHOT_MODEL",), "moonshot-v1-8k"),
+    ("KIMI_API_KEY", "kimi", "Kimi", "openai", ("KIMI_BASE_URL", "MOONSHOT_BASE_URL"), "https://api.moonshot.cn/v1", ("KIMI_MODEL",), "moonshot-v1-8k"),
+    ("DASHSCOPE_API_KEY", "qwen", "通义千问", "openai", ("DASHSCOPE_BASE_URL",), "https://dashscope.aliyuncs.com/compatible-mode/v1", ("DASHSCOPE_MODEL",), "qwen-plus"),
+    ("ZHIPU_API_KEY", "zhipu", "智谱GLM", "openai", ("ZHIPU_BASE_URL",), "https://open.bigmodel.cn/api/paas/v4", ("ZHIPU_MODEL",), "glm-4-flash"),
+    ("BIGMODEL_API_KEY", "zhipu", "智谱GLM", "openai", ("BIGMODEL_BASE_URL", "ZHIPU_BASE_URL"), "https://open.bigmodel.cn/api/paas/v4", ("ZHIPU_MODEL",), "glm-4-flash"),
+    ("GEMINI_API_KEY", "gemini", "Gemini", "gemini", ("GEMINI_BASE_URL", "GOOGLE_GEMINI_BASE_URL"), "https://generativelanguage.googleapis.com/v1beta", ("GEMINI_MODEL",), "gemini-2.5-flash"),
+    ("GOOGLE_API_KEY", "gemini", "Gemini(Google)", "gemini", ("GEMINI_BASE_URL", "GOOGLE_GEMINI_BASE_URL"), "https://generativelanguage.googleapis.com/v1beta", ("GEMINI_MODEL",), "gemini-2.5-flash"),
+    ("OPENAI_API_KEY", "openai", "OpenAI", "openai", ("OPENAI_BASE_URL", "OPENAI_API_BASE"), "https://api.openai.com/v1", ("OPENAI_MODEL",), "gpt-4o-mini"),
+    ("OPENROUTER_API_KEY", "openrouter", "OpenRouter", "openai", ("OPENROUTER_BASE_URL",), "https://openrouter.ai/api/v1", ("OPENROUTER_MODEL",), "google/gemini-2.5-flash"),
+    ("GROQ_API_KEY", "groq", "Groq", "openai", ("GROQ_BASE_URL",), "https://api.groq.com/openai/v1", ("GROQ_MODEL",), "llama-3.3-70b-versatile"),
+    ("XAI_API_KEY", "xai", "Grok", "openai", ("XAI_BASE_URL",), "https://api.x.ai/v1", ("XAI_MODEL",), "grok-3-mini"),
+]
+
+
+def detect_env_apis():
+    found = []
+    for env_var, provider, short_lbl, proto, base_envs, def_base, model_envs, def_model in ENV_API_CATALOG:
+        val = str(os.environ.get(env_var) or "").strip()
+        if not val:
+            continue
+        base_url = def_base
+        for be in base_envs:
+            bv = str(os.environ.get(be) or "").strip()
+            if bv.startswith(("http://", "https://")):
+                base_url = bv
+                break
+        model = def_model
+        for me in model_envs:
+            mv = str(os.environ.get(me) or "").strip()
+            if mv:
+                model = mv
+                break
+        found.append({
+            "envVar": env_var,
+            "provider": provider,
+            "shortLabel": short_lbl,
+            "protocol": proto,
+            "baseUrl": base_url,
+            "defaultModel": model,
+        })
+    return found
+
+
+def resolve_effective_api_config():
+    cfg = {
+        "provider": "deepseek", "protocol": "openai", "baseUrl": "https://api.deepseek.com/v1",
+        "keySource": "manual", "envVar": "", "apiKey": "", "model": "deepseek-chat",
+        "persona": "pet", "customSystemPrompt": "", "maxContextTurns": 16, "temperature": 0.7,
+        "profiles": {},
+    }
+    try:
+        if os.path.exists(API_CONFIG_FILE):
+            cfg.update(json.load(open(API_CONFIG_FILE, "r", encoding="utf-8")))
+    except Exception:
+        pass
+    detected = detect_env_apis()
+    base_url = str(cfg.get("baseUrl") or "https://api.deepseek.com/v1").strip().rstrip("/")
+    is_local = cfg.get("provider") == "ollama" or base_url.startswith(("http://127.0.0.1", "http://localhost"))
+    api_key = ""
+    if cfg.get("keySource") == "env" and cfg.get("envVar"):
+        api_key = str(os.environ.get(cfg["envVar"]) or "").strip()
+        if not api_key and detected and not is_local:
+            d = detected[0]
+            cfg.update({"envVar": d["envVar"], "provider": d["provider"], "protocol": d["protocol"], "baseUrl": d["baseUrl"], "model": d["defaultModel"]})
+            api_key = str(os.environ.get(d["envVar"]) or "").strip()
+    elif str(cfg.get("apiKey") or "").strip():
+        cfg["keySource"] = "manual"
+        api_key = str(cfg["apiKey"]).strip()
+    elif is_local:
+        cfg["keySource"] = "none"
+    elif detected:
+        d = next((x for x in detected if x["provider"] == cfg.get("provider")), detected[0])
+        prof = (cfg.get("profiles") or {}).get(f"env:{d['envVar']}", {})
+        cfg.update({
+            "keySource": "env",
+            "envVar": d["envVar"],
+            "provider": d["provider"],
+            "protocol": prof.get("protocol") or d["protocol"],
+            "baseUrl": prof.get("baseUrl") or d["baseUrl"],
+            "model": prof.get("model") or d["defaultModel"],
+        })
+        api_key = str(os.environ.get(d["envVar"]) or "").strip()
+    return cfg, api_key, detected
+
+
+BUILTIN_MODELS = {
+    "deepseek": ["deepseek-chat", "deepseek-reasoner"],
+    "gemini": ["gemini-3.1-pro-preview", "gemini-3-flash-preview", "gemini-2.5-pro", "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.0-flash"],
+    "openai": ["gpt-5", "gpt-5-mini", "gpt-4.1", "gpt-4o", "gpt-4o-mini", "o4-mini", "o3", "claude-sonnet-4", "claude-3-7-sonnet"],
+    "siliconflow": ["deepseek-ai/DeepSeek-V3", "deepseek-ai/DeepSeek-R1", "Qwen/Qwen3-235B-A22B", "Qwen/Qwen2.5-72B-Instruct"],
+    "kimi": ["kimi-k2-0711-preview", "kimi-k2-turbo-preview", "moonshot-v1-8k", "moonshot-v1-32k", "moonshot-v1-128k"],
+    "qwen": ["qwen3-max", "qwen-max", "qwen-plus", "qwen-turbo", "qwq-plus"],
+    "zhipu": ["glm-4.5", "glm-4.5-air", "glm-4.5-flash", "glm-4-plus", "glm-4-flash"],
+    "openrouter": ["google/gemini-2.5-pro", "google/gemini-2.5-flash", "anthropic/claude-sonnet-4", "openai/gpt-5", "deepseek/deepseek-r1"],
+    "groq": ["llama-3.3-70b-versatile", "llama-3.1-8b-instant", "qwen-qwq-32b"],
+    "xai": ["grok-4", "grok-3", "grok-3-mini"],
+    "ollama": ["qwen3:8b", "qwen2.5:7b", "deepseek-r1:8b", "llama3.1:8b"],
+}
+
+
+def fetch_floating_models():
+    cfg, api_key, _ = resolve_effective_api_config()
+    base_url = str(cfg.get("baseUrl") or "https://api.deepseek.com/v1").strip().rstrip("/")
+    preset = list(BUILTIN_MODELS.get(cfg.get("provider", "deepseek"), []))
+    cur_m = str(cfg.get("model") or "").strip()
+    is_local = cfg.get("provider") == "ollama" or base_url.startswith(("http://127.0.0.1", "http://localhost"))
+    live = []
+    if api_key or is_local:
+        try:
+            is_gemini = cfg.get("protocol") == "gemini" or cfg.get("provider") == "gemini"
+            if is_gemini:
+                if "/v1" not in base_url:
+                    base_url += "/v1beta"
+                url = f"{base_url}/models?pageSize=200&key={urllib.parse.quote(api_key, safe='')}"
+                with urllib.request.urlopen(urllib.request.Request(url, method="GET"), timeout=12) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                for it in data.get("models", []):
+                    methods = it.get("supportedGenerationMethods") or []
+                    if methods and "generateContent" not in methods:
+                        continue
+                    nm = str(it.get("name") or "").replace("models/", "").strip()
+                    if nm:
+                        live.append(nm)
+            else:
+                u = base_url
+                if u.endswith("/chat/completions"):
+                    u = u[:-len("/chat/completions")]
+                if not u.endswith("/models"):
+                    u = u + ("/models" if u.endswith(("/v1", "/v1beta", "/openai", "/v4")) else "/v1/models" if u.count("/") == 2 else "/models")
+                headers = {"Accept": "application/json"}
+                if api_key:
+                    headers["Authorization"] = f"Bearer {api_key}"
+                with urllib.request.urlopen(urllib.request.Request(u, headers=headers, method="GET"), timeout=12) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                arr = data.get("data") if isinstance(data, dict) else (data if isinstance(data, list) else [])
+                live = sorted({str(x.get("id") or x.get("name") or "") for x in (arr or []) if isinstance(x, dict)} - {""})
+        except Exception:
+            pass
+    merged = []
+    for m in ([cur_m] + live + preset):
+        if m and m not in merged:
+            merged.append(m)
+    return merged
+
+
+def save_floating_model(model_name):
+    cfg, _, _ = resolve_effective_api_config()
+    cfg["model"] = str(model_name or "").strip()
+    profiles = dict(cfg.get("profiles") or {})
+    cur_k = f"env:{cfg['envVar']}" if cfg.get("keySource") == "env" and cfg.get("envVar") else f"manual:{cfg.get('provider', 'deepseek')}"
+    profiles[cur_k] = {"provider": cfg.get("provider"), "protocol": cfg.get("protocol"), "baseUrl": cfg.get("baseUrl"), "model": cfg["model"]}
+    cfg["profiles"] = profiles
+    os.makedirs(GLOBAL_DIR, exist_ok=True)
+    tmp = f"{API_CONFIG_FILE}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, API_CONFIG_FILE)
+    return cfg
+
+
+def switch_floating_env_api(env_var):
+    detected = detect_env_apis()
+    target = next((d for d in detected if d["envVar"] == env_var), None)
+    if not target:
+        return None
+    cfg, _, _ = resolve_effective_api_config()
+    profiles = dict(cfg.get("profiles") or {})
+    prev_k = f"env:{cfg['envVar']}" if cfg.get("keySource") == "env" and cfg.get("envVar") else f"manual:{cfg.get('provider', 'deepseek')}"
+    profiles[prev_k] = {"provider": cfg.get("provider"), "protocol": cfg.get("protocol"), "baseUrl": cfg.get("baseUrl"), "model": cfg.get("model")}
+    saved = profiles.get(f"env:{target['envVar']}", {})
+    cfg.update({
+        "keySource": "env",
+        "envVar": target["envVar"],
+        "apiKey": "",
+        "provider": target["provider"],
+        "protocol": saved.get("protocol") or target["protocol"],
+        "baseUrl": saved.get("baseUrl") or target["baseUrl"],
+        "model": saved.get("model") or target["defaultModel"],
+        "profiles": profiles,
+    })
+    os.makedirs(GLOBAL_DIR, exist_ok=True)
+    tmp = f"{API_CONFIG_FILE}.{os.getpid()}.tmp"
+    with open(tmp, "w", encoding="utf-8") as f:
+        json.dump(cfg, f, ensure_ascii=False, indent=2)
+    os.replace(tmp, API_CONFIG_FILE)
+    return cfg
+
+
+def call_configured_llm(user_text, pet_state):
+    """Call user-configured or env-detected DeepSeek / Gemini / OpenAI-compatible API sharing api_config.json & chat_history.json."""
+    cfg, api_key, _ = resolve_effective_api_config()
+    base_url = str(cfg.get("baseUrl") or "https://api.deepseek.com/v1").strip().rstrip("/")
+    model = str(cfg.get("model") or "deepseek-chat").strip()
+    is_local = cfg.get("provider") == "ollama" or base_url.startswith(("http://127.0.0.1", "http://localhost"))
+    if not api_key and not is_local:
+        return (False, "还没检测到环境变量或手动 API Key 哦！请在图4内嵌/侧栏面板点「💬 聊天 → 🔑 API 设置」选择环境变量或填入 Key ✨", None)
+
+    hist = None
+    try:
+        if os.path.exists(CHAT_HISTORY_FILE):
+            hist = json.load(open(CHAT_HISTORY_FILE, "r", encoding="utf-8"))
+    except Exception:
+        hist = None
+    if not isinstance(hist, dict) or not hist.get("sessions"):
+        s0 = {"id": f"s_{int(time.time()*1000)}", "title": "星光日常对话", "createdAt": int(time.time()*1000), "updatedAt": int(time.time()*1000), "messages": []}
+        hist = {"activeSessionId": s0["id"], "sessions": [s0]}
+    session = next((s for s in hist["sessions"] if s.get("id") == hist.get("activeSessionId")), hist["sessions"][0])
+
+    max_turns = max(2, min(60, int(cfg.get("maxContextTurns") or 16)))
+    prev_msgs = session.get("messages", [])[-(max_turns - 1) * 2:]
+    ctx_msgs = [{"role": m.get("role", "user"), "content": str(m.get("content", ""))} for m in prev_msgs]
+    ctx_msgs.append({"role": "user", "content": user_text})
+
+    persona = cfg.get("persona", "pet")
+    if persona == "custom" and str(cfg.get("customSystemPrompt") or "").strip():
+        sys_prompt = str(cfg["customSystemPrompt"]).strip()
+    elif persona == "pro":
+        sys_prompt = "你是运行在 Antigravity 里的专业 AI 助手，请用清晰、简洁的中文回答。"
+    else:
+        lv = int(pet_state.get("level", 1))
+        title = TITLES[min(lv - 1, len(TITLES) - 1)]
+        outfit = OUTFIT_NAMES.get(pet_state.get("outfit", "classic"), "经典星芒")
+        sys_prompt = (
+            f"你是「Gemini 娘」，住在主人 Antigravity 里的异瞳紫发狐耳电子小宠物（当前 Lv.{lv}「{title}」，穿搭 {outfit}，星币 {pet_state.get('coins', 0)} 枚）。"
+            "性格温柔软萌略带傲娇，回答技术问题时准确清晰，日常聊天简洁有趣。"
+        )
+
+    is_gemini = cfg.get("protocol") == "gemini" or cfg.get("provider") == "gemini"
+    try:
+        if is_gemini:
+            if "/v1" not in base_url:
+                base_url += "/v1beta"
+            m_clean = model[7:] if model.startswith("models/") else model
+            url = f"{base_url}/models/{urllib.parse.quote(m_clean, safe='')}:generateContent?key={urllib.parse.quote(api_key, safe='')}"
+            payload = {
+                "systemInstruction": {"parts": [{"text": sys_prompt}]},
+                "contents": [{"role": ("model" if m["role"] == "assistant" else "user"), "parts": [{"text": m["content"]}]} for m in ctx_msgs],
+                "generationConfig": {"temperature": float(cfg.get("temperature", 0.7))},
+            }
+            req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers={"Content-Type": "application/json"}, method="POST")
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
+            reply = "".join(p.get("text", "") for p in parts if not p.get("thought")).strip()
+            reasoning = "".join(p.get("text", "") for p in parts if p.get("thought")).strip()
+            um = data.get("usageMetadata") or {}
+            has_real = ("promptTokenCount" in um) or ("candidatesTokenCount" in um)
+            inp_t = int(um.get("promptTokenCount") or 0) if has_real else py_estimate_tokens([sys_prompt] + [m["content"] for m in ctx_msgs])
+            ca_t = int(um.get("cachedContentTokenCount") or 0) if has_real else 0
+            reas_t = int(um.get("thoughtsTokenCount") or 0) if has_real else 0
+            out_t = (int(um.get("candidatesTokenCount") or 0) + reas_t) if has_real else py_estimate_tokens([reply + reasoning])
+            tot_t = int(um.get("totalTokenCount") or (inp_t + out_t)) if has_real else (inp_t + out_t)
+            usd, cny = py_calc_cost(model, inp_t, ca_t, out_t, cfg.get("provider") == "ollama")
+            usage_info = {"input": inp_t, "cached": ca_t, "output": out_t, "reasoning": reas_t, "total": tot_t, "costUsd": usd, "costCny": cny, "estimated": not has_real}
+        else:
+            if base_url.endswith("/chat/completions"):
+                url = base_url
+            elif base_url.endswith(("/v1", "/v1beta", "/openai", "/v4")):
+                url = base_url + "/chat/completions"
+            elif base_url.count("/") == 2:
+                url = base_url + "/v1/chat/completions"
+            else:
+                url = base_url + "/chat/completions"
+            payload = {"model": model, "messages": [{"role": "system", "content": sys_prompt}] + ctx_msgs}
+            if "reasoner" not in model.lower():
+                payload["temperature"] = float(cfg.get("temperature", 0.7))
+            headers = {"Content-Type": "application/json"}
+            if api_key:
+                headers["Authorization"] = f"Bearer {api_key}"
+            req = urllib.request.Request(url, data=json.dumps(payload).encode("utf-8"), headers=headers, method="POST")
+            with urllib.request.urlopen(req, timeout=60) as resp:
+                data = json.loads(resp.read().decode("utf-8"))
+            msg = data.get("choices", [{}])[0].get("message", {})
+            reply = str(msg.get("content") or "").strip()
+            reasoning = str(msg.get("reasoning_content") or "").strip()
+            u = data.get("usage") or {}
+            has_real = ("prompt_tokens" in u) or ("completion_tokens" in u)
+            inp_t = int(u.get("prompt_tokens") or 0) if has_real else py_estimate_tokens([sys_prompt] + [m["content"] for m in ctx_msgs])
+            ca_t = int(u.get("prompt_cache_hit_tokens") or (u.get("prompt_tokens_details") or {}).get("cached_tokens") or 0) if has_real else 0
+            out_t = int(u.get("completion_tokens") or 0) if has_real else py_estimate_tokens([reply + reasoning])
+            reas_t = int((u.get("completion_tokens_details") or {}).get("reasoning_tokens") or 0) if has_real else 0
+            tot_t = int(u.get("total_tokens") or (inp_t + out_t)) if has_real else (inp_t + out_t)
+            usd, cny = py_calc_cost(data.get("model") or model, inp_t, ca_t, out_t, cfg.get("provider") == "ollama")
+            usage_info = {"input": inp_t, "cached": ca_t, "output": out_t, "reasoning": reas_t, "total": tot_t, "costUsd": usd, "costCny": cny, "estimated": not has_real}
+
+        if not reply:
+            return (False, "接口返回了空内容，请检查模型配置。", None)
+
+        now_ms = int(time.time() * 1000)
+        session.setdefault("messages", []).append({"role": "user", "content": user_text, "ts": now_ms})
+        session["messages"].append({"role": "assistant", "content": reply, "reasoning": reasoning, "model": model, "usage": usage_info, "ts": now_ms + 1})
+        if len(session["messages"]) > 120:
+            session["messages"] = session["messages"][-120:]
+        session["updatedAt"] = now_ms + 1
+        os.makedirs(GLOBAL_DIR, exist_ok=True)
+        tmp = f"{CHAT_HISTORY_FILE}.{os.getpid()}.tmp"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(hist, f, ensure_ascii=False, indent=2)
+        os.replace(tmp, CHAT_HISTORY_FILE)
+        record_py_api_usage(model, cfg.get("provider", ""), usage_info)
+        return (True, reply, usage_info)
+    except urllib.error.HTTPError as e:
+        body = ""
+        try:
+            body = e.read().decode("utf-8", errors="ignore")[:180]
+        except Exception:
+            pass
+        return (False, f"API 错误 ({e.code})：{body}", None)
+    except Exception as e:
+        return (False, f"连接失败：{e}", None)
+
+
+def get_root_hwnd(tk_root):
+    if sys.platform != "win32":
+        return 0
+    user32 = ctypes.windll.user32
+    hwnd = tk_root.winfo_id()
+    GA_ROOT = 2
+    root_h = user32.GetAncestor(hwnd, GA_ROOT)
+    return root_h or hwnd
+
+
+def pin_above_window(my_hwnd, target_hwnd, make_topmost=False):
+    """Keep floating pet cleanly layered directly above Antigravity without ever slipping behind it."""
+    if sys.platform != "win32" or not my_hwnd:
+        return
+    user32 = ctypes.windll.user32
+    SWP_NOMOVE = 0x0002
+    SWP_NOSIZE = 0x0001
+    SWP_NOACTIVATE = 0x0010
+    SWP_SHOWWINDOW = 0x0040
+    flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW
+    HWND_TOPMOST = wt.HWND(-1)
+    HWND_NOTOPMOST = wt.HWND(-2)
+    HWND_TOP = wt.HWND(0)
+
+    if make_topmost:
+        user32.SetWindowPos(my_hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags)
+        return
+
+    # Remove topmost first, then place directly above target_hwnd in Z-order!
+    user32.SetWindowPos(my_hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags)
+    if target_hwnd:
+        GW_HWNDPREV = 3
+        prev_hwnd = user32.GetWindow(target_hwnd, GW_HWNDPREV)
+        # Walk up past our own hwnd if we are already immediately above target_hwnd
+        if prev_hwnd == my_hwnd:
+            return
+        insert_after = wt.HWND(prev_hwnd) if prev_hwnd else HWND_TOP
+        user32.SetWindowPos(my_hwnd, insert_after, 0, 0, 0, 0, flags)
+
+
+def is_hwnd_antigravity_or_self(hwnd, my_hwnd):
+    if not hwnd:
+        return False
+    if hwnd == my_hwnd:
+        return True
+    if sys.platform != "win32":
+        return False
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    pid = wt.DWORD()
+    user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    if not pid.value:
+        return False
+    if pid.value == os.getpid():
+        return True
+    h = kernel32.OpenProcess(0x1000, False, pid.value)
+    if not h:
+        return False
+    buf = ctypes.create_unicode_buffer(512)
+    sz = wt.DWORD(512)
+    ok = kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(sz))
+    kernel32.CloseHandle(h)
+    return bool(ok and os.path.basename(buf.value).lower() in ("antigravity.exe", "textinputhost.exe"))
+
+
+def find_antigravity_window():
+    """Return (hwnd, (left, top, right, bottom), dpi_scale, is_iconic, fg_hwnd) for Antigravity.exe."""
+    if sys.platform != "win32":
+        return None
+    user32 = ctypes.windll.user32
+    kernel32 = ctypes.windll.kernel32
+    dwmapi = ctypes.windll.dwmapi
+    fg_hwnd = user32.GetForegroundWindow()
+    candidates = []
+
+    WNDENUMPROC = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+
+    def _cb(hwnd, _lp):
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        pid = wt.DWORD()
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if not pid.value:
+            return True
+        h = kernel32.OpenProcess(0x1000, False, pid.value)
+        if not h:
+            return True
+        buf = ctypes.create_unicode_buffer(512)
+        sz = wt.DWORD(512)
+        ok = kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(sz))
+        kernel32.CloseHandle(h)
+        if ok and os.path.basename(buf.value).lower() == "antigravity.exe":
+            r = wt.RECT()
+            if dwmapi.DwmGetWindowAttribute(hwnd, 9, ctypes.byref(r), ctypes.sizeof(r)) != 0:
+                user32.GetWindowRect(hwnd, ctypes.byref(r))
+            w = r.right - r.left
+            h_px = r.bottom - r.top
+            if w >= 400 and h_px >= 300:
+                iconic = bool(user32.IsIconic(hwnd))
+                try:
+                    dpi = user32.GetDpiForWindow(hwnd) or 96
+                except Exception:
+                    dpi = 96
+                is_fg = (hwnd == fg_hwnd)
+                candidates.append((1 if is_fg else 0, w * h_px, hwnd, (r.left, r.top, r.right, r.bottom), dpi / 96.0, iconic))
+        return True
+
+    user32.EnumWindows(WNDENUMPROC(_cb), 0)
+    if not candidates:
+        return None
+    candidates.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    _, _, hwnd, rect, scale, iconic = candidates[0]
+    return (hwnd, rect, scale, iconic, fg_hwnd)
+
+
+class FloatingGeminiPet:
+    def __init__(self, initial_anchor=None):
+        os.makedirs(GLOBAL_DIR, exist_ok=True)
+        # Apply requested CLI anchor before launching
+        if initial_anchor in ("corner_br", "composer_top", "free"):
+            save_global_state(lambda s: s.setdefault("floating", dict(DEFAULT_FLOATING)).update({
+                "enabled": True,
+                "anchor": initial_anchor,
+            }))
+
+        # Single-instance check: if another floating pet is already alive, just let it pick up the updated JSON!
+        try:
+            if os.path.exists(PID_FILE):
+                old_pid = int(open(PID_FILE, "r", encoding="utf-8").read().strip() or "0")
+                if is_pid_alive(old_pid):
+                    sys.exit(0)
+        except Exception:
+            pass
+        with open(PID_FILE, "w", encoding="utf-8") as f:
+            f.write(str(os.getpid()))
+
+        self.root = tk.Tk()
+        self.root.title("Starlight Gemini Pet")
+        self.root.overrideredirect(True)
+        self.root.wm_attributes("-topmost", True)
+        self.root.wm_attributes("-transparentcolor", TRANS_COLOR)
+        self.root.configure(bg=TRANS_COLOR)
+
+        self.st = load_global_state()
+        self.last_mtime = os.path.getmtime(STATE_FILE) if os.path.exists(STATE_FILE) else 0.0
+        fl = self.st["floating"]
+
+        self.anchor = fl.get("anchor", "corner_br")
+        self.size = self._snap_size(fl.get("size", 175))
+        self.alpha = max(0.45, min(1.0, float(fl.get("alpha", 1.0))))
+        self.follow_ag = bool(fl.get("followAntigravity", True))
+        self.outfit = self.st.get("outfit", "classic")
+        self.root.wm_attributes("-alpha", self.alpha)
+
+        self.pose = "idle"
+        self.pose_until = 0.0
+        self.sleeping = False
+        self.drag_moved = False
+        self.dragging = False
+        self.drag_sx = 0
+        self.drag_sy = 0
+        self.win_sx = 0
+        self.win_sy = 0
+        self.speech_after = None
+        self.menu_open = False
+        self.chat_win = None
+        self.hidden_for_focus = False
+        self.active_job = None  # dict(name, remaining, coins, xp)
+        self.last_sec_tick = time.time()
+        self.last_sync_check = 0.0
+        self.last_ag_info = None
+        self.next_proactive_at = time.time() + random.uniform(35, 55)
+        self.pending_prompt_until = 0.0
+        self.sulking = bool(self.st.get("sulking", False))
+        self.last_quick_reply_ts = int(self.st.get("lastQuickReplyTs", 0))
+        self.consecutive_pokes = 0
+        self.win_x = 100
+        self.win_y = 100
+
+        self.canvas = tk.Canvas(self.root, bg=TRANS_COLOR, highlightthickness=0, bd=0)
+        self.canvas.pack(fill="both", expand=True)
+
+        self.sprites = {}
+        self.outfit_imgs = {}
+        self.load_assets(self.size)
+
+        self.img_item = self.canvas.create_image(self.win_width() // 2, self.sprite_bottom_y(), anchor="s", image=self.sprites["idle"])
+        self.outfit_item = self.canvas.create_image(self.win_width() // 2, self.sprite_bottom_y(), anchor="s", state="hidden")
+        self.bubble_bg = self.canvas.create_rectangle(0, 0, 0, 0, fill="#FAF6FA", outline="#8B78C8", width=1, state="hidden")
+        self.bubble_txt = self.canvas.create_text(
+            self.win_width() // 2, self.bubble_bottom_y(), anchor="s", justify="center", text="", fill="#272142",
+            font=("Microsoft YaHei UI", -13, "bold"), width=self.win_width() - 26, state="hidden"
+        )
+        self.refresh_outfit_visual()
+        self.reposition_for_anchor(force=True)
+
+        self.canvas.bind("<ButtonPress-1>", self.on_down)
+        self.canvas.bind("<B1-Motion>", self.on_drag)
+        self.canvas.bind("<ButtonRelease-1>", self.on_up)
+        self.canvas.bind("<Double-Button-1>", lambda _e: self.open_quick_chat())
+        self.canvas.bind("<Button-3>", self.on_right_click)
+        self.canvas.bind("<MouseWheel>", self.on_wheel)
+
+        anchor_label = {"corner_br": "图2 · 窗口右下角", "composer_top": "图3 · 输入框上方", "free": "自由桌面位"}.get(self.anchor, "挂件位")
+        self.say(f"Lv.{self.st['level']} 报到（{anchor_label}）✨ 右键切换位置 / 滚轮调大小", 4200)
+        self.tick()
+        try:
+            self.root.mainloop()
+        finally:
+            self._cleanup_pid()
+
+    def _cleanup_pid(self):
+        try:
+            if os.path.exists(PID_FILE):
+                cur = int(open(PID_FILE, "r", encoding="utf-8").read().strip() or "0")
+                if cur == os.getpid():
+                    os.remove(PID_FILE)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _snap_size(val):
+        try:
+            v = int(val)
+        except Exception:
+            v = 175
+        return min(SIZES, key=lambda s: abs(s - v))
+
+    def load_assets(self, size):
+        self.sprites.clear()
+        for name in ["idle", "pat", "poke", "eat", "sleep", "cheer"]:
+            p = os.path.join(SPRITE_DIR, f"{name}_{size}.png")
+            if not os.path.exists(p):
+                p = os.path.join(SPRITE_DIR, f"{name}_200.png")
+            self.sprites[name] = tk.PhotoImage(file=p)
+        self.outfit_imgs.clear()
+        for oid in ["berry", "crown", "witch", "headphones", "foxmask", "halo", "goggles"]:
+            p = os.path.join(OUTFIT_DIR, f"{oid}_{size}.png")
+            if os.path.exists(p):
+                self.outfit_imgs[oid] = tk.PhotoImage(file=p)
+
+    def refresh_outfit_visual(self):
+        oid = self.outfit
+        if oid in self.outfit_imgs:
+            self.canvas.itemconfig(self.outfit_item, image=self.outfit_imgs[oid], state="normal")
+            self.canvas.tag_raise(self.outfit_item, self.img_item)
+        else:
+            self.canvas.itemconfig(self.outfit_item, state="hidden")
+        self.canvas.tag_raise(self.bubble_bg)
+        self.canvas.tag_raise(self.bubble_txt)
+
+    def win_width(self):
+        return max(self.size, 236)
+
+    def bubble_headroom(self):
+        return 96
+
+    def win_height(self):
+        return self.size + self.bubble_headroom() + 8
+
+    def sprite_bottom_y(self):
+        return self.win_height() - 4
+
+    def bubble_bottom_y(self):
+        # Strictly above her fox ears & ahoge, NEVER overlaps the sprite or clips at top!
+        return self.bubble_headroom() - 6
+
+    def apply_geometry(self):
+        w = self.win_width()
+        h = self.win_height()
+        self.root.geometry(f"{w}x{h}+{int(self.win_x)}+{int(self.win_y)}")
+        self.canvas.config(width=w, height=h)
+
+    def reposition_for_anchor(self, force=False):
+        if self.dragging:
+            return
+        fl = self.st.get("floating", DEFAULT_FLOATING)
+        sw = self.root.winfo_screenwidth()
+        sh = self.root.winfo_screenheight()
+        h = self.win_height()
+
+        ag = find_antigravity_window()
+        self.last_ag_info = ag
+
+        # Visibility & rock-solid Z-order follow logic (NEVER slips behind Antigravity!)
+        my_hwnd = get_root_hwnd(self.root)
+        if self.follow_ag and ag is not None:
+            ag_hwnd, ag_rect, dpi_scale, iconic, fg_hwnd = ag
+            if iconic:
+                if not self.hidden_for_focus:
+                    self.root.withdraw()
+                    self.hidden_for_focus = True
+                return
+            if self.hidden_for_focus:
+                self.root.deiconify()
+                self.hidden_for_focus = False
+            ag_active = self.menu_open or is_hwnd_antigravity_or_self(fg_hwnd, my_hwnd)
+            pin_above_window(my_hwnd, ag_hwnd, make_topmost=ag_active)
+        else:
+            if self.hidden_for_focus:
+                self.root.deiconify()
+                self.hidden_for_focus = False
+            pin_above_window(my_hwnd, 0, make_topmost=True)
+
+        w = self.win_width()
+        if self.anchor == "corner_br":
+            ox = float(fl.get("brOffsetX", 8))
+            oy = float(fl.get("brOffsetY", 8))
+            if ag is not None:
+                _, (al, at, ar, ab), sc, _, _ = ag
+                # Align sprite's visual right edge (centered inside win_width) cleanly to Antigravity right edge
+                pad_r = (w - self.size) / 2.0
+                nx = int(ar - self.size - pad_r - ox * sc)
+                ny = int(ab - h - oy * sc)
+            else:
+                nx = int(sw - w - 24)
+                ny = int(sh - h - 56)
+        elif self.anchor == "composer_top":
+            ox = float(fl.get("composerOffsetX", 96))
+            oy = float(fl.get("composerOffsetY", 124))
+            if ag is not None:
+                _, (al, at, ar, ab), sc, _, _ = ag
+                center_x = (al + ar) / 2.0
+                nx = int(center_x + ox * sc - w / 2.0)
+                ny = int(ab - oy * sc - h)
+            else:
+                nx = int(sw / 2 - w / 2)
+                ny = int(sh - h - 180)
+        else:
+            fx = fl.get("freeX")
+            fy = fl.get("freeY")
+            if fx is None or fy is None:
+                nx = int(sw - w - 28)
+                ny = int(sh - h - 56)
+            else:
+                nx, ny = int(fx), int(fy)
+
+        nx = max(0, min(sw - w, nx))
+        ny = max(0, min(sh - h, ny))
+        if force or abs(nx - self.win_x) >= 2 or abs(ny - self.win_y) >= 2:
+            self.win_x, self.win_y = nx, ny
+            self.apply_geometry()
+
+    def set_size(self, new_size, persist=True):
+        snapped = self._snap_size(new_size)
+        if snapped == self.size:
+            return
+        self.size = snapped
+        self.load_assets(snapped)
+        self.apply_geometry()
+        cx = self.win_width() // 2
+        sy = self.sprite_bottom_y()
+        self.canvas.coords(self.img_item, cx, sy)
+        self.canvas.coords(self.outfit_item, cx, sy)
+        self.canvas.itemconfig(self.img_item, image=self.sprites[self.pose])
+        self.canvas.itemconfig(self.bubble_txt, width=self.win_width() - 26)
+        self.refresh_outfit_visual()
+        if persist:
+            self.st = save_global_state(lambda s: s.setdefault("floating", dict(DEFAULT_FLOATING)).update({"size": snapped}))
+            self.last_mtime = os.path.getmtime(STATE_FILE)
+        self.reposition_for_anchor(force=True)
+
+    def set_anchor(self, anchor):
+        self.anchor = anchor
+        self.st = save_global_state(lambda s: s.setdefault("floating", dict(DEFAULT_FLOATING)).update({
+            "enabled": True,
+            "anchor": anchor,
+            "freeX": self.win_x if anchor == "free" else s.get("floating", {}).get("freeX"),
+            "freeY": self.win_y if anchor == "free" else s.get("floating", {}).get("freeY"),
+        }))
+        self.last_mtime = os.path.getmtime(STATE_FILE)
+        self.reposition_for_anchor(force=True)
+        names = {
+            "corner_br": "已停靠到【图2 · Antigravity 右下角】↘✨",
+            "composer_top": "已停靠到【图3 · 聊天输入框正上方】💬✨ 可直接拖拽微调左右高度！",
+            "free": "已切换为【自由拖拽模式】✨ 拖到任意位置都会自动记住~",
+        }
+        self.say(names.get(anchor, "位置已更新 ✨"), 4000)
+
+    def set_alpha(self, a):
+        self.alpha = max(0.45, min(1.0, float(a)))
+        self.root.wm_attributes("-alpha", self.alpha)
+        self.st = save_global_state(lambda s: s.setdefault("floating", dict(DEFAULT_FLOATING)).update({"alpha": self.alpha}))
+        self.last_mtime = os.path.getmtime(STATE_FILE)
+
+    def toggle_follow(self):
+        self.follow_ag = not self.follow_ag
+        self.st = save_global_state(lambda s: s.setdefault("floating", dict(DEFAULT_FLOATING)).update({"followAntigravity": self.follow_ag}))
+        self.last_mtime = os.path.getmtime(STATE_FILE)
+        self.say("已开启：仅在 Antigravity 前台时置顶 ✨" if self.follow_ag else "已开启：全桌面始终置顶 📌", 3200)
+        self.reposition_for_anchor(force=True)
+
+    def say(self, text, ms=3400):
+        cx = self.win_width() // 2
+        by = self.bubble_bottom_y()
+        self.canvas.itemconfig(self.bubble_txt, text=text, state="normal")
+        self.canvas.coords(self.bubble_txt, cx, by)
+        bbox = self.canvas.bbox(self.bubble_txt)
+        if bbox:
+            x0, y0, x1, y1 = bbox
+            # Clamp inside top border so even long messages NEVER clip at y=0
+            if y0 < 6:
+                shift = 6 - y0
+                self.canvas.move(self.bubble_txt, 0, shift)
+                y0 += shift
+                y1 += shift
+            self.canvas.coords(self.bubble_bg, x0 - 9, y0 - 5, x1 + 9, y1 + 5)
+            self.canvas.itemconfig(self.bubble_bg, state="normal")
+            self.canvas.tag_raise(self.bubble_bg)
+            self.canvas.tag_raise(self.bubble_txt, self.bubble_bg)
+        if self.speech_after:
+            self.root.after_cancel(self.speech_after)
+        self.speech_after = self.root.after(ms, self.hide_speech)
+
+    def hide_speech(self):
+        self.canvas.itemconfig(self.bubble_bg, state="hidden")
+        self.canvas.itemconfig(self.bubble_txt, state="hidden")
+
+    def grant_reward(self, coins, xp, stat_key, mood_delta=5, hunger_delta=0, energy_delta=0):
+        def _patch(s):
+            s["coins"] = int(s.get("coins", 0)) + coins
+            s["xp"] = float(s.get("xp", 0)) + xp
+            s["mood"] = max(0, min(100, float(s.get("mood", 85)) + mood_delta))
+            s["hunger"] = max(0, min(100, float(s.get("hunger", 80)) + hunger_delta))
+            s["energy"] = max(0, min(100, float(s.get("energy", 90)) + energy_delta))
+            st = s.setdefault("stats", {})
+            if stat_key:
+                st[stat_key] = int(st.get(stat_key, 0)) + 1
+            if coins > 0:
+                st["coinsEarned"] = int(st.get("coinsEarned", 0)) + coins
+            while s.get("level", 1) < len(TITLES):
+                need = 80 + (int(s["level"]) - 1) * 35
+                if s["xp"] >= need:
+                    s["xp"] -= need
+                    s["level"] = int(s["level"]) + 1
+                    s["coins"] = int(s["coins"]) + 50
+                    st["coinsEarned"] = int(st.get("coinsEarned", 0)) + 50
+                else:
+                    break
+        self.st = save_global_state(_patch)
+        self.last_mtime = os.path.getmtime(STATE_FILE)
+
+    def set_pose(self, pose, dur=0.0):
+        self.pose = pose
+        self.pose_until = time.time() + dur if dur > 0 else 0.0
+        self.canvas.itemconfig(self.img_item, image=self.sprites[pose])
+
+    def on_down(self, e):
+        self.dragging = True
+        self.drag_moved = False
+        self.drag_sx = e.x_root
+        self.drag_sy = e.y_root
+        self.win_sx = self.win_x
+        self.win_sy = self.win_y
+
+    def on_drag(self, e):
+        dx = e.x_root - self.drag_sx
+        dy = e.y_root - self.drag_sy
+        if abs(dx) > 5 or abs(dy) > 5:
+            self.drag_moved = True
+            self.win_x = self.win_sx + dx
+            self.win_y = self.win_sy + dy
+            self.apply_geometry()
+
+    def on_up(self, e):
+        self.dragging = False
+        if self.drag_moved:
+            # Persist relative offset for the active anchor so she stays right where user put her!
+            ag = find_antigravity_window()
+            h = self.win_height()
+            def _save_pos(s):
+                fl = s.setdefault("floating", dict(DEFAULT_FLOATING))
+                w = self.win_width()
+                if self.anchor == "corner_br" and ag is not None:
+                    _, (al, at, ar, ab), sc, _, _ = ag
+                    pad_r = (w - self.size) / 2.0
+                    fl["brOffsetX"] = round((ar - self.size - pad_r - self.win_x) / sc, 1)
+                    fl["brOffsetY"] = round((ab - h - self.win_y) / sc, 1)
+                elif self.anchor == "composer_top" and ag is not None:
+                    _, (al, at, ar, ab), sc, _, _ = ag
+                    center_x = (al + ar) / 2.0
+                    fl["composerOffsetX"] = round((self.win_x + w / 2.0 - center_x) / sc, 1)
+                    fl["composerOffsetY"] = round((ab - h - self.win_y) / sc, 1)
+                else:
+                    fl["anchor"] = "free"
+                    fl["freeX"] = int(self.win_x)
+                    fl["freeY"] = int(self.win_y)
+            self.st = save_global_state(_save_pos)
+            self.last_mtime = os.path.getmtime(STATE_FILE)
+            self.say("新位置已记住 ✨", 2400)
+            return
+
+        self.sleeping = False
+        responded_msg = None
+        if self.pending_prompt_until > 0:
+            self.pending_prompt_until = 0.0
+            self.grant_reward(2, 4, None, mood_delta=5)
+            responded_msg = "嘿嘿~ 主人理我啦！开心 +2🪙 ♡"
+        sprite_top = self.sprite_bottom_y() - self.size
+        if e.y < sprite_top + int(self.size * 0.56):
+            self.consecutive_pokes = 0
+            was_sulk = self.sulking
+            if was_sulk:
+                self.sulking = False
+                save_global_state(lambda s: s.__setitem__("sulking", False))
+            self.set_pose("pat", 1.9)
+            self.grant_reward(3, 9, "pats", mood_delta=(12 if was_sulk else 6))
+            if was_sulk:
+                self.say("哼…看在你特地摸头哄我的份上，原谅你啦 ♡", 3600)
+            elif responded_msg:
+                self.say(responded_msg, 3200)
+            elif float(self.st.get("hunger", 80)) < 12:
+                self.say("唔…摸头很舒服，但肚子饿晕啦，右键喂点吃的吧 🍚", 3400)
+            elif float(self.st.get("energy", 80)) < 12:
+                self.say("唔喵…困得睁不开眼啦，右键点「💤 哄睡」补觉吧~", 3400)
+            else:
+                self.say(f"唔喵~ 摸头 +3🪙（Lv.{self.st['level']} · 现有 {self.st['coins']}🪙）♡")
+        else:
+            self.consecutive_pokes += 1
+            self.set_pose("poke", 1.7)
+            if self.consecutive_pokes >= 5:
+                self.sulking = True
+                save_global_state(lambda s: s.__setitem__("sulking", True))
+                self.grant_reward(1, 3, "pokes", mood_delta=-5)
+                self.say("不许一直戳我脸啦！真的生小气了！(｀へ´) 摸头才好！", 3800)
+            else:
+                self.grant_reward(2, 6, "pokes", mood_delta=(2 if self.consecutive_pokes < 3 else -2))
+                self.say(responded_msg or f"不许乱戳啦！+2🪙（现有 {self.st['coins']}🪙）(>_<)")
+
+    def on_wheel(self, e):
+        idx = SIZES.index(self.size)
+        if e.delta > 0 and idx < len(SIZES) - 1:
+            self.set_size(SIZES[idx + 1])
+            self.say(f"放大到 {self.size}px ✨", 1600)
+        elif e.delta < 0 and idx > 0:
+            self.set_size(SIZES[idx - 1])
+            self.say(f"缩小到 {self.size}px ✨", 1600)
+
+    def feed_food(self, fid):
+        f = next((x for x in FOODS if x[0] == fid), None)
+        if not f:
+            return
+        fid, label, is_free, dh, dm, de, xp, line = f
+        if not is_free and int(self.st.get("inventory", {}).get(fid, 0)) <= 0:
+            self.say(f"{label} 库存为 0，在对话内点 🏪 逛美食摊购买哦！", 3200)
+            return
+        def _consume(s):
+            if not is_free:
+                inv = s.setdefault("inventory", {})
+                inv[fid] = max(0, int(inv.get(fid, 0)) - 1)
+        if not is_free:
+            self.st = save_global_state(_consume)
+        self.sleeping = False
+        self.pending_prompt_until = 0.0
+        was_sulk = self.sulking
+        if was_sulk:
+            self.sulking = False
+            save_global_state(lambda s: s.__setitem__("sulking", False))
+        self.set_pose("eat", 2.4)
+        self.grant_reward(0, xp, "feeds", mood_delta=dm + (10 if was_sulk else 0), hunger_delta=dh, energy_delta=de)
+        self.say(f"{line}（气消啦 ♡ +{xp}XP）" if was_sulk else f"{line} (+{xp}XP)", 3400)
+
+    def equip_outfit(self, oid):
+        self.outfit = oid
+        self.st = save_global_state(lambda s: s.__setitem__("outfit", oid))
+        self.last_mtime = os.path.getmtime(STATE_FILE)
+        self.refresh_outfit_visual()
+        self.set_pose("cheer", 1.8)
+        self.say(f"换上「{OUTFIT_NAMES.get(oid, oid)}」啦 ✨", 3000)
+
+    def start_job(self, jid):
+        if self.active_job:
+            self.say(f"正在打工中（剩 {self.active_job['remaining']}s）💼", 2600)
+            return
+        j = next((x for x in JOBS if x[0] == jid), None)
+        if not j:
+            return
+        _, label, sec, en, coins, xp = j
+        hunger_cost = 18 if jid == "cafe" else (12 if jid == "stream" else 8)
+        if float(self.st.get("energy", 90)) < en:
+            self.set_pose("sleep", 2.0)
+            self.say(f"太累啦（精力不足 {en}%），先右键点「💤 哄睡」补觉吧 ⚡", 3200)
+            return
+        if float(self.st.get("hunger", 80)) < max(20, hunger_cost):
+            self.set_pose("poke", 2.0)
+            self.say(f"肚子饿扁啦（饱食度不足 20%），先右键喂点美食才有力气打工 🍚", 3400)
+            return
+        self.pending_prompt_until = 0.0
+        self.grant_reward(0, 0, None, mood_delta=0, hunger_delta=-hunger_cost, energy_delta=-en)
+        self.active_job = {"name": label.split(" (")[0], "remaining": sec, "coins": coins, "xp": xp}
+        self.sleeping = False
+        self.set_pose("cheer", 2.0)
+        self.say(f"开始 {self.active_job['name']}（{sec}s → +{coins}🪙）💼✨", 3600)
+
+    def claim_daily(self):
+        today = time.strftime("%Y-%m-%d")
+        if self.st.get("lastDailyClaim") == today:
+            self.say("今天的 +80🪙 星光津贴已经领过啦，明天再来 ✨", 2800)
+            return
+        save_global_state(lambda s: s.__setitem__("lastDailyClaim", today))
+        self.grant_reward(80, 15, None, mood_delta=12)
+        self.set_pose("cheer", 2.2)
+        self.say(f"领取每日津贴 +80🪙 成功！现有 {self.st['coins']}🪙 🎁✨", 3800)
+
+    def toggle_sleep(self):
+        self.sleeping = not self.sleeping
+        if self.sleeping:
+            self.set_pose("sleep", 0)
+            self.say("抱着大尾巴呼呼大睡中…Zzz", 2800)
+        else:
+            self.set_pose("idle", 0)
+            self.say("睡饱醒来啦 ✨", 2400)
+
+    def hide_and_exit(self):
+        save_global_state(lambda s: s.setdefault("floating", dict(DEFAULT_FLOATING)).update({"enabled": False}))
+        self.root.destroy()
+
+    def open_quick_chat(self):
+        """Launch standalone native Tk quick-chat window so Windows keyboard + Chinese IME typing works 100% cleanly!"""
+        self.pending_prompt_until = 0.0
+        w, h = 420, 400
+        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        px = max(16, min(sw - w - 16, int(self.win_x - w + self.win_width())))
+        py = max(16, min(sh - h - 56, int(self.win_y - h + 40)))
+        try:
+            exe = sys.executable
+            subprocess.Popen(
+                [exe, os.path.abspath(__file__), "--quick-chat", f"--px={px}", f"--py={py}"],
+                close_fds=True,
+            )
+        except Exception as exc:
+            self.say(f"打开快捷对话失败：{exc}", 3200)
+
+    def announce_telemetry_bubble(self):
+        t = load_telemetry_summary()
+        parts = []
+        if t["agyText"]:
+            parts.append(f"📡 {t['agyText']}")
+        parts.append(f"💬 本话 {t['sessTok']}tok / ¥{t['sessCny']:.3f}（累计 ¥{t['globCny']:.3f}）")
+        self.set_pose("cheer", 2.5)
+        self.say("\n".join(parts), 6500)
+
+    def on_right_click(self, e):
+        self.st = load_global_state()
+        self.menu_open = True
+        m = tk.Menu(self.root, tearoff=0)
+        lv = int(self.st.get("level", 1))
+        title = TITLES[min(lv - 1, len(TITLES) - 1)]
+        sulk_tag = " · 💢生小气" if self.sulking else ""
+        m.add_command(label=f"✨ Lv.{lv} {title} · 🪙{self.st.get('coins', 0)} · 🍚{int(self.st.get('hunger',80))}% ⚡{int(self.st.get('energy',90))}% 💗{int(self.st.get('mood',86))}%{sulk_tag}", state="disabled")
+        tel = load_telemetry_summary()
+        if tel["agyText"]:
+            m.add_command(label=f"📡 {tel['agyText']}", command=self.announce_telemetry_bubble)
+        m.add_command(label=f"💰 API费用：本话 {tel['sessTok']}t (¥{tel['sessCny']:.3f}) · 累计 ¥{tel['globCny']:.3f}", command=self.announce_telemetry_bubble)
+        m.add_command(label="💬 AI 快捷对话（独立窗口 · 支持中文打字/切模型）", command=self.open_quick_chat)
+        m.add_separator()
+
+        # 3-position quick switch
+        m.add_command(label=f"{'● ' if self.anchor == 'corner_br' else '   '}📍 图2 · Antigravity 窗口右下角", command=lambda: self.set_anchor("corner_br"))
+        m.add_command(label=f"{'● ' if self.anchor == 'composer_top' else '   '}💬 图3 · 聊天输入框正上方", command=lambda: self.set_anchor("composer_top"))
+        m.add_command(label=f"{'● ' if self.anchor == 'free' else '   '}🔓 自由拖拽位置", command=lambda: self.set_anchor("free"))
+        m.add_separator()
+
+        # Size submenu
+        sz_m = tk.Menu(m, tearoff=0)
+        for s in SIZES:
+            sz_m.add_command(label=f"{'✓ ' if self.size == s else '   '}{s} px", command=lambda v=s: self.set_size(v))
+        m.add_cascade(label=f"📏 挂件大小（当前 {self.size}px）", menu=sz_m)
+
+        # Opacity submenu
+        al_m = tk.Menu(m, tearoff=0)
+        for pct in [100, 90, 80, 65, 50]:
+            al_m.add_command(label=f"{'✓ ' if round(self.alpha * 100) == pct else '   '}{pct}%", command=lambda p=pct: self.set_alpha(p / 100.0))
+        m.add_cascade(label=f"👁️ 透明度（{round(self.alpha * 100)}%）", menu=al_m)
+
+        m.add_command(label=f"{'☑' if self.follow_ag else '☐'} 仅在 Antigravity 前台置顶", command=self.toggle_follow)
+        m.add_separator()
+
+        # Feed submenu (8 foods)
+        fd_m = tk.Menu(m, tearoff=0)
+        inv = self.st.get("inventory", {})
+        for fid, label, is_free, *_ in FOODS:
+            cnt_txt = "∞" if is_free else f"×{inv.get(fid, 0)}"
+            fd_m.add_command(label=f"{label}（{cnt_txt}）", command=lambda x=fid: self.feed_food(x))
+        m.add_cascade(label="🍱 随身投喂（8种美食）", menu=fd_m)
+
+        # Outfits submenu (owned outfits)
+        out_m = tk.Menu(m, tearoff=0)
+        owned = self.st.get("unlockedOutfits", ["classic"])
+        for oid in owned:
+            nm = OUTFIT_NAMES.get(oid, oid)
+            out_m.add_command(label=f"{'✓ ' if self.outfit == oid else '   '}{nm}", command=lambda x=oid: self.equip_outfit(x))
+        m.add_cascade(label=f"🎀 切换换装（已购 {len(owned)}/8）", menu=out_m)
+
+        # Jobs submenu
+        jb_m = tk.Menu(m, tearoff=0)
+        for jid, jlabel, *_ in JOBS:
+            jb_m.add_command(label=jlabel, command=lambda x=jid: self.start_job(x))
+        m.add_cascade(label="💼 快捷打工赚星币", menu=jb_m)
+        m.add_command(label="🎁 领取每日星光津贴 (+80🪙)", command=self.claim_daily)
+
+        m.add_separator()
+        m.add_command(label="☀️ 唤醒" if self.sleeping else "💤 哄睡补精力", command=self.toggle_sleep)
+        m.add_command(label="👁️ 暂时隐藏悬浮挂件（对话内嵌面板可随时重新唤出）", command=self.hide_and_exit)
+        try:
+            m.tk_popup(e.x_root, e.y_root)
+        finally:
+            m.grab_release()
+            self.menu_open = False
+
+    def sync_from_disk(self):
+        try:
+            if not os.path.exists(STATE_FILE):
+                return
+            mt = os.path.getmtime(STATE_FILE)
+            if mt <= self.last_mtime:
+                return
+            self.last_mtime = mt
+            fresh = load_global_state()
+            self.st = fresh
+            fl = fresh.get("floating", DEFAULT_FLOATING)
+            if fl.get("enabled") is False:
+                self.root.destroy()
+                return
+            new_anchor = fl.get("anchor", "corner_br")
+            if new_anchor != self.anchor:
+                self.anchor = new_anchor
+                self.reposition_for_anchor(force=True)
+            new_size = self._snap_size(fl.get("size", self.size))
+            if new_size != self.size:
+                self.set_size(new_size, persist=False)
+            new_alpha = max(0.45, min(1.0, float(fl.get("alpha", 1.0))))
+            if abs(new_alpha - self.alpha) > 0.01:
+                self.alpha = new_alpha
+                self.root.wm_attributes("-alpha", self.alpha)
+            self.follow_ag = bool(fl.get("followAntigravity", True))
+            self.sulking = bool(fresh.get("sulking", False))
+            qr_ts = int(fresh.get("lastQuickReplyTs", 0))
+            if qr_ts > self.last_quick_reply_ts:
+                self.last_quick_reply_ts = qr_ts
+                self.pending_prompt_until = 0.0
+                self.sulking = False
+                snip = str(fresh.get("lastQuickReply") or "").strip()
+                if snip:
+                    self.set_pose("pat", 2.8)
+                    self.say(snip, 4600)
+            new_outfit = fresh.get("outfit", "classic")
+            if new_outfit != self.outfit:
+                self.outfit = new_outfit
+                self.refresh_outfit_visual()
+            self.reposition_for_anchor(force=False)
+        except Exception:
+            pass
+
+    def tick(self):
+        now = time.time()
+        if self.pose_until > 0 and now >= self.pose_until:
+            self.set_pose("sleep" if self.sleeping else ("poke" if self.sulking else ("cheer" if self.active_job else "idle")), 0)
+
+        # Smooth idle breathing bob
+        bob = math.sin(now * (1.8 if self.sleeping else 3.1)) * (2.2 if self.sleeping else 3.5)
+        cx = self.win_width() // 2
+        cy = self.sprite_bottom_y() + bob
+        self.canvas.coords(self.img_item, cx, cy)
+        self.canvas.coords(self.outfit_item, cx, cy)
+
+        # 250ms live disk sync + Antigravity window tracking
+        if now - self.last_sync_check >= 0.25:
+            self.last_sync_check = now
+            self.sync_from_disk()
+            self.reposition_for_anchor(force=False)
+
+        # 1s job timer, proactive speech & sulking check
+        if now - self.last_sec_tick >= 1.0:
+            self.last_sec_tick = now
+            # Check if pending proactive speech was ignored -> sulk ("生小气")!
+            if self.pending_prompt_until > 0 and now >= self.pending_prompt_until:
+                self.pending_prompt_until = 0.0
+                self.sulking = True
+                def _sulk_patch(s):
+                    s["sulking"] = True
+                    s["mood"] = max(0.0, float(s.get("mood", 85)) - 10.0)
+                self.st = save_global_state(_sulk_patch)
+                self.last_mtime = os.path.getmtime(STATE_FILE)
+                self.set_pose("poke", 3.5)
+                self.say("哼！叫了你好久都不理我，Gemini 娘生小气啦！(｀へ´) 摸头或喂零食才哄得好！", 5400)
+
+            # Proactive speech in floating window (even when inline card is closed!)
+            if not self.sleeping and not self.active_job and not self.menu_open and now >= self.next_proactive_at:
+                self.next_proactive_at = now + random.uniform(48, 82)
+                if self.sulking:
+                    self.set_pose("poke", 2.4)
+                    self.say(random.choice(SULK_MUMBLES), 4400)
+                else:
+                    h_val = float(self.st.get("hunger", 80))
+                    e_val = float(self.st.get("energy", 85))
+                    if h_val < 22:
+                        self.set_pose("poke", 2.2)
+                        self.say(f"肚子咕咕叫啦（饱食度 {int(h_val)}%），右键喂我点好吃的嘛 🍚", 4800)
+                    elif e_val < 20:
+                        self.set_pose("sleep", 2.2)
+                        self.say(f"有点困困了（精力 {int(e_val)}%），右键点「💤 哄睡」让我补觉吧~", 4800)
+                    elif random.random() < 0.25:
+                        tel = load_telemetry_summary()
+                        if tel["agyText"]:
+                            self.set_pose("cheer", 2.2)
+                            self.say(f"悄悄播报 ✨ {tel['agyText']}", 5000)
+                        else:
+                            self.pending_prompt_until = now + 38.0
+                            self.set_pose("cheer", 2.4)
+                            self.say(random.choice(PROACTIVE_PROMPTS), 6500)
+                    else:
+                        self.pending_prompt_until = now + 38.0
+                        self.set_pose("cheer", 2.4)
+                        self.say(random.choice(PROACTIVE_PROMPTS), 6500)
+
+            if self.active_job:
+                self.active_job["remaining"] -= 1
+                if self.active_job["remaining"] <= 0:
+                    done = self.active_job
+                    self.active_job = None
+                    self.grant_reward(done["coins"], done["xp"], "jobsDone", mood_delta=10)
+                    self.set_pose("pat", 2.8)
+                    self.say(f"打工「{done['name']}」完成！+{done['coins']}🪙 +{done['xp']}XP 🎉", 4200)
+
+            # Gentle passive decay when inline card isn't actively writing every second
+            if (now - self.last_mtime) > 4.0:
+                if self.sleeping:
+                    self.st = save_global_state(lambda s: s.update({"energy": min(100.0, float(s.get("energy", 80)) + 4.5)}))
+                    self.last_mtime = os.path.getmtime(STATE_FILE)
+                    if float(self.st.get("energy", 100)) >= 100:
+                        self.sleeping = False
+                        self.set_pose("idle", 0)
+                        self.say("睡饱醒来啦 ✨ 精力 100%！", 3000)
+                elif self.sulking:
+                    self.st = save_global_state(lambda s: s.update({"mood": max(0.0, float(s.get("mood", 60)) - 0.15)}))
+                    self.last_mtime = os.path.getmtime(STATE_FILE)
+
+        self.root.after(40, self.tick)
+
+
+def run_standalone_quick_chat(px=None, py=None):
+    """Independent normal Tk window (NO overrideredirect!) so Windows keyboard & Chinese IME typing works 100% cleanly."""
+    os.makedirs(GLOBAL_DIR, exist_ok=True)
+    if os.path.exists(QUICK_CHAT_PID_FILE):
+        try:
+            old_pid = int(open(QUICK_CHAT_PID_FILE, "r", encoding="utf-8").read().strip() or "0")
+            if is_pid_alive(old_pid):
+                if sys.platform == "win32":
+                    # Bring existing quick-chat window to foreground cleanly
+                    user32 = ctypes.windll.user32
+                    EnumProc = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+                    def _focus_cb(hwnd, _lp):
+                        pid = wt.DWORD()
+                        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+                        if pid.value == old_pid and user32.IsWindowVisible(hwnd):
+                            user32.ShowWindow(hwnd, 9)
+                            user32.SetForegroundWindow(hwnd)
+                            return False
+                        return True
+                    user32.EnumWindows(EnumProc(_focus_cb), 0)
+                return
+        except Exception:
+            pass
+    with open(QUICK_CHAT_PID_FILE, "w", encoding="utf-8") as f:
+        f.write(str(os.getpid()))
+
+    root = tk.Tk()
+    root.title("🦊 Gemini 娘 · AI 快捷对话（共享上下文 & 计费）")
+    w, h = 430, 420
+    sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
+    x = max(16, min(sw - w - 16, int(px) if px is not None else sw - w - 40))
+    y = max(16, min(sh - h - 60, int(py) if py is not None else sh - h - 90))
+    root.geometry(f"{w}x{h}+{x}+{y}")
+    root.configure(bg="#FAF6FA")
+    topmost_var = tk.BooleanVar(value=True)
+    root.wm_attributes("-topmost", True)
+
+    top_bar = tk.Frame(root, bg="#FAF6FA")
+    top_bar.pack(fill="x", padx=10, pady=(8, 3))
+    env_btn_frame = tk.Frame(top_bar, bg="#FAF6FA")
+    env_btn_frame.pack(side="left")
+    tk.Checkbutton(
+        top_bar, text="置顶", variable=topmost_var, bg="#FAF6FA", fg="#665E82",
+        font=("Microsoft YaHei UI", -11), command=lambda: root.wm_attributes("-topmost", bool(topmost_var.get())),
+    ).pack(side="right")
+
+    model_bar = tk.Frame(root, bg="#FAF6FA")
+    model_bar.pack(fill="x", padx=10, pady=(0, 3))
+    model_var = tk.StringVar(value="")
+    model_menu_btn = tk.Menubutton(model_bar, textvariable=model_var, bg="#FFFFFF", fg="#272142", font=("Microsoft YaHei UI", -12), relief="solid", bd=1, padx=8, pady=2, anchor="w")
+    model_menu_btn.pack(side="left", fill="x", expand=True)
+    model_menu = tk.Menu(model_menu_btn, tearoff=0)
+    model_menu_btn.config(menu=model_menu)
+
+    cost_lbl = tk.Label(root, text="", bg="#F2ECF8", fg="#5849B8", font=("Microsoft YaHei UI", -11), anchor="w", padx=8, pady=3)
+    cost_lbl.pack(fill="x", padx=10, pady=(0, 4))
+
+    def refresh_cost_bar():
+        t = load_telemetry_summary()
+        agy_p = f"📡 {t['agyText']}  |  " if t["agyText"] else ""
+        cost_lbl.config(text=f"{agy_p}💬 本话 {t['sessTok']}t · ¥{t['sessCny']:.3f}  (累计 ¥{t['globCny']:.3f})")
+
+    def populate_models(models_list):
+        model_menu.delete(0, "end")
+        for m_id in models_list[:80]:
+            model_menu.add_command(label=m_id, command=lambda x=m_id: (save_floating_model(x), model_var.set(f"⚡ {x}")))
+
+    def load_models_async():
+        def _bg():
+            ms = fetch_floating_models()
+            try:
+                root.after(0, lambda: populate_models(ms))
+            except Exception:
+                pass
+        threading.Thread(target=_bg, daemon=True).start()
+
+    tk.Button(model_bar, text="🔄 拉取全模型", bg="#FFFFFF", fg="#5849B8", font=("Microsoft YaHei UI", -11), relief="solid", bd=1, padx=6, pady=1, command=load_models_async).pack(side="right", padx=(5, 0))
+
+    def refresh_api_bar():
+        cur_cfg, _, env_list = resolve_effective_api_config()
+        model_var.set(f"⚡ {cur_cfg.get('model', '')}")
+        populate_models([cur_cfg.get("model", "")] + BUILTIN_MODELS.get(cur_cfg.get("provider", "deepseek"), []))
+        for child in env_btn_frame.winfo_children():
+            child.destroy()
+        for item in env_list[:4]:
+            active = cur_cfg.get("keySource") == "env" and cur_cfg.get("envVar") == item["envVar"]
+            tk.Button(
+                env_btn_frame,
+                text=f"{'✓ ' if active else '🌿 '}{item['shortLabel']}",
+                bg=("#1E6E58" if active else "#FFFFFF"),
+                fg=("#FFFFFF" if active else "#272142"),
+                font=("Microsoft YaHei UI", -11, "bold" if active else "normal"),
+                relief="solid", bd=1, padx=6, pady=1,
+                command=lambda ev=item["envVar"]: (switch_floating_env_api(ev), refresh_api_bar()),
+            ).pack(side="left", padx=(0, 4))
+        refresh_cost_bar()
+        load_models_async()
+
+    refresh_api_bar()
+
+    log = tk.Text(root, wrap="word", bg="#FFFFFF", fg="#272142", font=("Microsoft YaHei UI", -13), relief="solid", bd=1, padx=8, pady=6, state="disabled")
+    log.pack(fill="both", expand=True, padx=10, pady=(0, 6))
+
+    def append_log(sender, content, meta=""):
+        log.config(state="normal")
+        hdr = f"{sender}  ({meta})" if meta else sender
+        log.insert("end", f"{hdr}：\n{content}\n\n")
+        log.see("end")
+        log.config(state="disabled")
+
+    try:
+        if os.path.exists(CHAT_HISTORY_FILE):
+            hd = json.load(open(CHAT_HISTORY_FILE, "r", encoding="utf-8"))
+            ss = next((s for s in hd.get("sessions", []) if s.get("id") == hd.get("activeSessionId")), (hd.get("sessions") or [{}])[0])
+            for m in ss.get("messages", [])[-10:]:
+                u = m.get("usage")
+                meta = f"↑{u.get('input',0)} ↓{u.get('output',0)}t · ¥{float(u.get('costCny',0)):.3f}" if isinstance(u, dict) else ""
+                append_log("我" if m.get("role") == "user" else f"🦊 {m.get('model') or 'Gemini 娘'}", m.get("content", ""), meta)
+    except Exception:
+        pass
+
+    bar = tk.Frame(root, bg="#FAF6FA")
+    bar.pack(fill="x", padx=10, pady=(0, 10))
+    inp = tk.Text(bar, height=2, wrap="word", bg="#FFFFFF", fg="#272142", insertbackground="#5849B8", font=("Microsoft YaHei UI", -13), relief="solid", bd=1, padx=6, pady=4)
+    inp.pack(side="left", fill="x", expand=True)
+    btn = tk.Button(bar, text="发送", bg="#5849B8", fg="#FFFFFF", font=("Microsoft YaHei UI", -12, "bold"), relief="flat", padx=14, pady=8)
+    btn.pack(side="right", padx=(6, 0))
+
+    busy = {"v": False}
+
+    def do_send(evt=None):
+        if evt and (evt.state & 0x0001):  # Shift+Enter -> newline
+            return None
+        if busy["v"]:
+            return "break"
+        txt = inp.get("1.0", "end").strip()
+        if not txt:
+            return "break"
+        inp.delete("1.0", "end")
+        busy["v"] = True
+        btn.config(state="disabled", text="思考中")
+        append_log("我", txt)
+
+        def worker():
+            st_now = load_global_state()
+            ok, reply, usage_info = call_configured_llm(txt, st_now)
+            def done():
+                busy["v"] = False
+                btn.config(state="normal", text="发送")
+                meta = f"↑{usage_info['input']} ↓{usage_info['output']}t · ${usage_info['costUsd']:.4f} (¥{usage_info['costCny']:.3f})" if usage_info else ""
+                append_log("🦊 Gemini 娘" if ok else "⚠️ 提示", reply, meta)
+                refresh_cost_bar()
+                if ok:
+                    short = reply.replace("\n", " ")[:40]
+                    def _reward(s):
+                        s["sulking"] = False
+                        s["coins"] = int(s.get("coins", 0)) + 4
+                        s["xp"] = float(s.get("xp", 0)) + 8
+                        s["mood"] = min(100.0, float(s.get("mood", 85)) + 6.0)
+                        s["lastQuickReply"] = short + ("…" if len(reply) > 40 else "")
+                        s["lastQuickReplyTs"] = int(time.time() * 1000)
+                    save_global_state(_reward)
+                inp.focus_set()
+            root.after(0, done)
+
+        threading.Thread(target=worker, daemon=True).start()
+        return "break"
+
+    btn.config(command=do_send)
+    inp.bind("<Return>", do_send)
+    root.after(60, lambda: (root.focus_force(), inp.focus_set()))
+
+    try:
+        root.mainloop()
+    finally:
+        try:
+            if os.path.exists(QUICK_CHAT_PID_FILE) and int(open(QUICK_CHAT_PID_FILE).read().strip() or "0") == os.getpid():
+                os.remove(QUICK_CHAT_PID_FILE)
+        except Exception:
+            pass
+
+
+if __name__ == "__main__":
+    arg_anchor = None
+    quick_chat_mode = False
+    arg_px = None
+    arg_py = None
+    for a in sys.argv[1:]:
+        if a.startswith("--anchor="):
+            arg_anchor = a.split("=", 1)[1].strip()
+        elif a == "--quick-chat":
+            quick_chat_mode = True
+        elif a.startswith("--px="):
+            arg_px = int(a.split("=", 1)[1])
+        elif a.startswith("--py="):
+            arg_py = int(a.split("=", 1)[1])
+    try:
+        if quick_chat_mode:
+            run_standalone_quick_chat(px=arg_px, py=arg_py)
+        else:
+            FloatingGeminiPet(initial_anchor=arg_anchor)
+    except Exception:
+        import traceback
+        os.makedirs(GLOBAL_DIR, exist_ok=True)
+        with open(os.path.join(GLOBAL_DIR, "floating.log"), "a", encoding="utf-8") as lf:
+            lf.write(f"\n[{time.strftime('%Y-%m-%d %H:%M:%S')}] CRASH:\n")
+            lf.write(traceback.format_exc())

@@ -1,0 +1,17 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+
+# OS
+.DS_Store
+Thumbs.db
+desktop.ini
+
+# Runtime / temp / logs
+*.tmp
+*.log
+*.pid
+
+# Node (zero runtime deps; ignore accidental installs)
+node_modules/

@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "pet": {
+      "command": "node",
+      "args": [
+        "${PLUGIN_ROOT}/bin/pet-mcp-server.mjs",
+        "--data_dir=${PLUGIN_DATA}"
+      ],
+      "env": {
+        "NODE_USE_ENV_PROXY": "1"
+      }
+    }
+  }
+}
