@@ -79,14 +79,60 @@
         return r;
       }
 
+      const ASSET_VER = "530";
       function spriteUrl(style, pose) {
         const folder = style === "pixel" ? "sprites_pixel" : "sprites";
-        return `/gemini-pet/assets/${folder}/${pose}_hi.png`;
+        return `/gemini-pet/assets/${folder}/${pose}_hi.png?v=${ASSET_VER}`;
       }
 
       function outfitUrl(style, outfit) {
         const folder = style === "pixel" ? "outfits_pixel" : "outfits";
-        return `/gemini-pet/assets/${folder}/${outfit}_hi.png`;
+        return `/gemini-pet/assets/${folder}/${outfit}_hi.png?v=${ASSET_VER}`;
+      }
+
+      /**
+       * Slot 0: `conversation.session.header.utilities`
+       * Always-visible one-click `🦊 Gemini娘` button right in DSH's top conversation bar!
+       */
+      function GeminiPetHeaderButton() {
+        const [lv, setLv] = useState(null);
+        useEffect(() => {
+          fetch("/gemini-pet/api/state", { cache: "no-store" })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((st) => {
+              if (st && typeof st.level === "number") setLv(st.level);
+            })
+            .catch(() => {});
+        }, []);
+        return h(
+          "button",
+          {
+            type: "button",
+            title: "打开 / 收起星芒 Gemini 娘互动面板（也支持发送 /gemini-pet 直接内嵌对话）",
+            onClick: () => {
+              try {
+                window.dispatchEvent(new CustomEvent("sgp:toggle-panel"));
+              } catch (_) {}
+            },
+            style: {
+              display: "inline-flex",
+              alignItems: "center",
+              gap: "4px",
+              height: "28px",
+              padding: "0 9px",
+              borderRadius: "8px",
+              border: "1px solid rgba(139, 92, 246, 0.34)",
+              background: "rgba(139, 92, 246, 0.12)",
+              color: "inherit",
+              fontSize: "12px",
+              fontWeight: 600,
+              cursor: "pointer",
+              whiteSpace: "nowrap",
+            },
+          },
+          h("span", null, "🦊"),
+          h("span", null, lv ? `Gemini娘 Lv.${lv}` : "Gemini娘")
+        );
       }
 
       /**
@@ -272,7 +318,10 @@
         const [pos, setPos] = useState(readStoredPos);
         const [hearts, setHearts] = useState([]);
         const [localBubble, setLocalBubble] = useState("");
-        const lastPanelSeqRef = useRef(0);
+        const [hovered, setHovered] = useState(false);
+        const [patrol, setPatrol] = useState(false);
+        const patrolDirRef = useRef(1);
+        const lastPanelSeqRef = useRef(null);
         const dragRef = useRef(null);
         const movedRef = useRef(false);
         const bubbleTimerRef = useRef(null);
@@ -283,7 +332,46 @@
           bubbleTimerRef.current = setTimeout(() => setLocalBubble(""), ms);
         }, []);
 
-        // Poll DSH live state + shared pet state every 1.6s — NEVER setDead(true) on transient 404/reconnect!
+        // Listen for top-bar `🦊 Gemini娘` button click to toggle the interactive panel immediately!
+        useEffect(() => {
+          const onToggle = () => {
+            setHidden(false);
+            setPanelOpen((v) => !v);
+          };
+          const onOpen = () => {
+            setHidden(false);
+            setPanelOpen(true);
+          };
+          window.addEventListener("sgp:toggle-panel", onToggle);
+          window.addEventListener("sgp:open-panel", onOpen);
+          return () => {
+            window.removeEventListener("sgp:toggle-panel", onToggle);
+            window.removeEventListener("sgp:open-panel", onOpen);
+          };
+        }, []);
+
+        // Optional cute patrol stroll along the top of the DSH composer bar!
+        useEffect(() => {
+          if (!patrol || dockMode !== "composer" || !composerRect) return;
+          const iv = setInterval(() => {
+            setComposerOffsetX((prev) => {
+              const maxOff = Math.max(12, composerRect.width - size - 12);
+              let next = prev + patrolDirRef.current * 4;
+              if (next >= maxOff) {
+                next = maxOff;
+                patrolDirRef.current = -1;
+              } else if (next <= 12) {
+                next = 12;
+                patrolDirRef.current = 1;
+              }
+              return next;
+            });
+          }, 90);
+          return () => clearInterval(iv);
+        }, [patrol, dockMode, composerRect, size]);
+
+        // Poll DSH live state + shared pet state every 1.4s — NEVER setDead(true) on transient 404/reconnect!
+        // Uses `null` sentinel so the VERY FIRST `gemini_pet_open` call (seq 0 -> 1) ALWAYS opens the panel immediately!
         useEffect(() => {
           let alive = true;
           const poll = async () => {
@@ -294,17 +382,17 @@
               if (!alive) return;
               setData(j);
               const seq = j?.live?.openPanelSeq || 0;
-              if (seq > lastPanelSeqRef.current) {
-                if (lastPanelSeqRef.current > 0) {
-                  setHidden(false);
-                  setPanelOpen(true);
-                }
+              if (lastPanelSeqRef.current === null) {
                 lastPanelSeqRef.current = seq;
+              } else if (seq > lastPanelSeqRef.current) {
+                lastPanelSeqRef.current = seq;
+                setHidden(false);
+                setPanelOpen(true);
               }
             } catch (_) {}
           };
           poll();
-          const iv = setInterval(poll, 1600);
+          const iv = setInterval(poll, 1400);
           return () => {
             alive = false;
             clearInterval(iv);
@@ -533,6 +621,30 @@
           } catch (_) {}
         };
 
+        const playQuickRps = async (choice) => {
+          setMenuOpen(false);
+          try {
+            const r = await fetch("/gemini-pet/api/rps", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ choice: choice || "" }),
+            });
+            const j = await r.json();
+            if (j?.line) flashBubble(j.line, 4000);
+            if (j?.state) setData((prev) => (prev ? { ...prev, state: j.state } : prev));
+          } catch (_) {}
+        };
+
+        const castQuickMagic = async () => {
+          setMenuOpen(false);
+          try {
+            const r = await fetch("/gemini-pet/api/magic", { method: "POST" });
+            const j = await r.json();
+            if (j?.line) flashBubble(j.line, 4000);
+            if (j?.state) setData((prev) => (prev ? { ...prev, state: j.state } : prev));
+          } catch (_) {}
+        };
+
         const launchDesktopOverlay = async () => {
           setMenuOpen(false);
           try {
@@ -720,10 +832,12 @@
           );
         }
 
+        // Crisp HiDPI rendering: NEVER attach CSS `filter: drop-shadow` on an animated container
+        // (Chromium/Electron downscales filtered animated layers to 1x CSS pixels causing severe blur!).
         const imgRenderStyle =
           artStyle === "pixel"
             ? { imageRendering: "pixelated" }
-            : { imageRendering: "auto" };
+            : { imageRendering: "-webkit-optimize-contrast" };
 
         return h(
           React.Fragment,
@@ -731,6 +845,8 @@
           h(
             "div",
             {
+              onMouseEnter: () => setHovered(true),
+              onMouseLeave: () => setHovered(false),
               style: {
                 position: "fixed",
                 left: effectivePos.x + "px",
@@ -816,6 +932,10 @@
                     `✨ Lv.${petState.level} · 🪙${petState.coins} · 🍚${Math.round(petState.hunger)}% · ⚡${Math.round(petState.energy)}%`
                   ),
                   h("div", { className: "sgp-mi", onClick: () => { setMenuOpen(false); setPanelOpen(true); } }, "🎀 打开完整互动面板 / 聊天"),
+                  h("div", { className: "sgp-mi", onClick: () => playQuickRps("") }, "✊ 快捷剪刀石头布 (+星币)"),
+                  h("div", { className: "sgp-mi", onClick: castQuickMagic }, "🪄 星光变魔术 (随机掉落)"),
+                  h("div", { className: "sgp-mi", onClick: () => { setPatrol((v) => !v); setMenuOpen(false); } }, (patrol ? "✓ " : "○ ") + "🚶 沿输入框巡逻散步"),
+                  h("div", { style: { borderTop: "1px dashed rgba(139,92,246,0.2)", margin: "4px 0" } }),
                   h(
                     "div",
                     {
@@ -881,7 +1001,7 @@
                 onClick: onPat,
                 onDoubleClick,
                 onContextMenu,
-                title: `星芒 Gemini 娘 Lv.${petState.level}（单击摸头 · 双击打开完整面板 · 拖拽移动 · 右键切体素风/位置 · 聊天发 /gemini-pet 可直接内嵌到对话）`,
+                title: `星芒 Gemini 娘 Lv.${petState.level}（单击摸头 · 双击打开完整面板 · 拖拽移动 · 右键切体素风/猜拳/位置 · 聊天发 /gemini-pet 可直接内嵌到对话）`,
                 className:
                   liveInfo.activity === "thinking" || liveInfo.activity === "tool"
                     ? "sgp-bob-fast"
@@ -891,7 +1011,6 @@
                   width: size + "px",
                   height: size + "px",
                   cursor: "grab",
-                  filter: "drop-shadow(0 6px 12px rgba(76, 29, 149, 0.22))",
                 },
               },
               h("img", {
@@ -925,6 +1044,41 @@
                   })
                 : null
             ),
+            hovered && !menuOpen
+              ? h(
+                  "div",
+                  {
+                    onClick: (e) => e.stopPropagation(),
+                    style: {
+                      position: "absolute",
+                      top: size - 4 + "px",
+                      left: "50%",
+                      transform: "translateX(-50%)",
+                      display: "flex",
+                      gap: "4px",
+                      padding: "3px 6px",
+                      borderRadius: "999px",
+                      background: "rgba(252, 248, 255, 0.96)",
+                      border: "1px solid rgba(139, 92, 246, 0.34)",
+                      boxShadow: "0 4px 12px rgba(49, 32, 84, 0.18)",
+                      whiteSpace: "nowrap",
+                      zIndex: 9150,
+                    },
+                  },
+                  h("button", { type: "button", className: "sgp-qbtn", onClick: () => setPanelOpen(true) }, "🎀面板"),
+                  h("button", { type: "button", className: "sgp-qbtn", onClick: () => playQuickRps("") }, "✊猜拳"),
+                  h("button", { type: "button", className: "sgp-qbtn", onClick: castQuickMagic }, "🪄魔术"),
+                  h(
+                    "button",
+                    {
+                      type: "button",
+                      className: "sgp-qbtn",
+                      onClick: () => switchArtStyle(artStyle === "pixel" ? "original" : "pixel"),
+                    },
+                    artStyle === "pixel" ? "✨原版" : "👾体素"
+                  )
+                )
+              : null,
             hearts.map((id) =>
               h(
                 "span",
@@ -947,7 +1101,9 @@
                 ".sgp-bob-fast{animation:sgp-bob-fast 0.85s ease-in-out infinite}" +
                 ".sgp-heart{position:absolute;top:0;font-size:15px;pointer-events:none;animation:sgp-heart 1.25s ease-out forwards}" +
                 ".sgp-mi{padding:5px 9px;border-radius:8px;cursor:pointer;white-space:nowrap}" +
-                ".sgp-mi:hover{background:rgba(139,92,246,0.14)}"
+                ".sgp-mi:hover{background:rgba(139,92,246,0.14)}" +
+                ".sgp-qbtn{border:none;background:transparent;color:#4C1D95;font-size:11px;font-weight:600;padding:2px 5px;border-radius:6px;cursor:pointer}" +
+                ".sgp-qbtn:hover{background:rgba(139,92,246,0.16)}"
             )
           ),
           modalEl
@@ -958,6 +1114,15 @@
         name: "dsh-starlight-gemini-pet",
         inject: ["slots"],
         apply: function (ctx) {
+          // 0. Always-visible `🦊 Gemini娘` button in DSH conversation top bar!
+          try {
+            ctx.slots.inject("conversation.session.header.utilities", function* () {
+              yield ctx.slots.register(
+                { name: "conversation.session.header.utilities", id: "starlight-gemini-pet-btn", order: 80 },
+                GeminiPetHeaderButton
+              );
+            });
+          } catch (_) {}
           // 1. Native in-chat embedded interactive pet card when user runs `/gemini-pet`!
           ctx.slots.inject("conversation.chat.commandview", function* () {
             yield ctx.slots.register(

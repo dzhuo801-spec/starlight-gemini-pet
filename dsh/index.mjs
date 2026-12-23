@@ -579,7 +579,7 @@ export function apply(ctx, config = {}) {
         setBubble("完整互动面板已展开，快跟我玩吧 ✨", "cheer", 4500);
         return {
           ok: true,
-          message: `已在 DeepSeek Harness 内打开 Gemini 娘小宠物面板（Lv.${st.level} · ${st.coins} 星币）✨`,
+          message: `已在 DeepSeek Harness 内弹出 Gemini 娘完整互动面板（Lv.${st.level} · ${st.coins} 星币）✨\n提示：随时可点对话右上角「🦊 Gemini娘」按钮展开面板，或直接发送指令 \`/gemini-pet\` 把互动卡片内嵌到当前对话流中！`,
         };
       },
     })
@@ -660,7 +660,7 @@ export function apply(ctx, config = {}) {
       res.writeHead(200, {
         "content-type": MIME[path.extname(resolved).toLowerCase()] || "application/octet-stream",
         "content-length": stat.size,
-        "cache-control": "public, max-age=3600",
+        "cache-control": "no-cache",
       });
       fs.createReadStream(resolved).pipe(res);
     });
@@ -740,9 +740,87 @@ export function apply(ctx, config = {}) {
           const cur = readState();
           const nextStyle = body.spriteStyle === "pixel" ? "pixel" : "original";
           const saved = writeState({ ...cur, spriteStyle: nextStyle }, false);
-          const line = nextStyle === "pixel" ? "已切换为【👾 像素体素风】高分屏超清晰 ✨" : "已切换为【✨ 2K 高清原版】细腻立绘 ✨";
+          const line = nextStyle === "pixel" ? "已切换为【👾 HD 像素体素风】192px 超清点阵 ✨" : "已切换为【✨ 2K 高清原版】零白边立绘 ✨";
           setBubble(line, "cheer", 3400);
           return sendJson(res, 200, { ok: true, state: saved, line });
+        },
+      }),
+      ctx.webServer.register({
+        kind: "exact",
+        path: "/gemini-pet/api/rps",
+        handler: async (req, res) => {
+          if (req.method !== "POST") return sendJson(res, 405, { error: "POST only" });
+          const body = await readBody(req, res);
+          if (body === null) return;
+          const opts = ["rock", "scissors", "paper"];
+          const labels = { rock: "✊石头", scissors: "✌️剪刀", paper: "🖐️布" };
+          const u = opts.includes(body.choice) ? body.choice : opts[Math.floor(Math.random() * 3)];
+          const p = opts[Math.floor(Math.random() * 3)];
+          let outcome = "draw";
+          let coins = 6;
+          let pose = "pat";
+          let line = `你出 ${labels[u]} vs 我出 ${labels[p]} → 默契平局 +6🪙 ✨`;
+          if ((u === "rock" && p === "scissors") || (u === "scissors" && p === "paper") || (u === "paper" && p === "rock")) {
+            outcome = "win";
+            coins = 18;
+            pose = "poke";
+            line = `你出 ${labels[u]} vs 我出 ${labels[p]} → 主人赢啦！奖励 +18🪙 🎉`;
+          } else if (u !== p) {
+            outcome = "lose";
+            coins = 4;
+            pose = "cheer";
+            line = `你出 ${labels[u]} vs 我出 ${labels[p]} → Gemini 娘获胜！安慰奖 +4🪙 ✌`;
+          }
+          const cur = readState();
+          cur.sulking = false;
+          cur.coins = (cur.coins || 0) + coins;
+          cur.xp = (cur.xp || 0) + 12;
+          cur.mood = Math.min(100, (cur.mood || 80) + 8);
+          cur.stats = cur.stats || {};
+          cur.stats.coinsEarned = (cur.stats.coinsEarned || 0) + coins;
+          const saved = writeState(cur, false);
+          setBubble(line, pose, 3800);
+          return sendJson(res, 200, { ok: true, outcome, userChoice: u, petChoice: p, coins, line, state: saved });
+        },
+      }),
+      ctx.webServer.register({
+        kind: "exact",
+        path: "/gemini-pet/api/magic",
+        handler: async (req, res) => {
+          if (req.method !== "POST") return sendJson(res, 405, { error: "POST only" });
+          const cur = readState();
+          if ((cur.energy || 0) < 6) {
+            const line = "魔力（精力）不足啦，打开面板哄我补觉再变魔术吧 💤";
+            setBubble(line, "sleep", 3200);
+            return sendJson(res, 200, { ok: false, line, state: cur });
+          }
+          cur.sulking = false;
+          cur.energy = Math.max(0, (cur.energy || 80) - 6);
+          const roll = Math.random();
+          let line = "";
+          let pose = "cheer";
+          if (roll < 0.5) {
+            const bonus = 15 + Math.floor(Math.random() * 26);
+            cur.coins = (cur.coins || 0) + bonus;
+            cur.xp = (cur.xp || 0) + 14;
+            cur.mood = Math.min(100, (cur.mood || 80) + 12);
+            cur.stats = cur.stats || {};
+            cur.stats.coinsEarned = (cur.stats.coinsEarned || 0) + bonus;
+            line = `🪄 星光变魔术！变出 +${bonus}🪙 闪亮星币雨 ✨`;
+          } else {
+            const snacks = [["candy", "⭐星芒糖"], ["fish", "🐟小鱼干"], ["daifuku", "🍓草莓大福"], ["boba", "🧋星云奶茶"]];
+            const [sid, sname] = snacks[Math.floor(Math.random() * snacks.length)];
+            cur.inventory = cur.inventory || {};
+            cur.inventory[sid] = (cur.inventory[sid] || 0) + 1;
+            cur.coins = (cur.coins || 0) + 6;
+            cur.xp = (cur.xp || 0) + 14;
+            cur.mood = Math.min(100, (cur.mood || 80) + 14);
+            pose = "eat";
+            line = `🪄 叮咚！从星光帽里变出「${sname}」+6🪙 ✨`;
+          }
+          const saved = writeState(cur, false);
+          setBubble(line, pose, 4000);
+          return sendJson(res, 200, { ok: true, line, state: saved });
         },
       }),
       ctx.webServer.register({

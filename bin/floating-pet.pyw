@@ -12,11 +12,13 @@ Single-instance PID lock + 250ms live bidirectional sync with ~/.gemini/config/s
 """
 import ctypes
 import ctypes.wintypes as wt
+import http.server
 import json
 import math
 import os
 import random
 import re
+import secrets
 import subprocess
 import sys
 import threading
@@ -928,6 +930,10 @@ class FloatingGeminiPet:
         self.sulking = bool(self.st.get("sulking", False))
         self.last_quick_reply_ts = int(self.st.get("lastQuickReplyTs", 0))
         self.consecutive_pokes = 0
+        self.patrol_mode = False
+        self.patrol_offset = 0.0
+        self.patrol_dir = 1.0
+        self.magic_cooldown_until = 0.0
         self.win_x = 100
         self.win_y = 100
 
@@ -1119,6 +1125,8 @@ class FloatingGeminiPet:
 
         nx = max(vx, min(vx + vw - w, nx))
         ny = max(vy, min(vy + vh - h, ny))
+        if self.patrol_mode and not self.sleeping:
+            nx = max(vx, min(vx + vw - w, int(nx + self.patrol_offset)))
         if force or abs(nx - self.win_x) >= 2 or abs(ny - self.win_y) >= 2:
             self.win_x, self.win_y = nx, ny
             self.apply_geometry()
@@ -1279,7 +1287,10 @@ class FloatingGeminiPet:
             self.grant_reward(2, 4, None, mood_delta=5)
             responded_msg = "嘿嘿~ 主人理我啦！开心 +2🪙 ♡"
         sprite_top = self.sprite_bottom_y() - self.size
-        if e.y < sprite_top + int(self.size * 0.56):
+        rel_y = (e.y - sprite_top) / max(1.0, float(self.size))
+        rel_x = (e.x - (self.win_width() - self.size) / 2.0) / max(1.0, float(self.size))
+        if rel_y < 0.42:
+            # Zone 1: Fox ears & head -> Rub Fox Ears / Pat Head!
             self.consecutive_pokes = 0
             was_sulk = self.sulking
             if was_sulk:
@@ -1288,16 +1299,29 @@ class FloatingGeminiPet:
             self.set_pose("pat", 1.9)
             self.grant_reward(3, 9, "pats", mood_delta=(12 if was_sulk else 6))
             if was_sulk:
-                self.say("哼…看在你特地摸头哄我的份上，原谅你啦 ♡", 3600)
+                self.say("哼…看在你特地摸狐耳哄我的份上，原谅你啦 ♡", 3600)
             elif responded_msg:
                 self.say(responded_msg, 3200)
             elif float(self.st.get("hunger", 80)) < 12:
-                self.say("唔…摸头很舒服，但肚子饿晕啦，右键喂点吃的吧 🍚", 3400)
+                self.say("唔…摸狐耳很舒服，但肚子饿晕啦，右键喂点吃的吧 🍚", 3400)
             elif float(self.st.get("energy", 80)) < 12:
                 self.say("唔喵…困得睁不开眼啦，右键点「💤 哄睡」补觉吧~", 3400)
+            elif rel_y < 0.24:
+                self.say(f"狐耳抖抖~ 呼噜呼噜好痒呀 ♡ +3🪙（现有 {self.st['coins']}🪙）")
             else:
                 self.say(f"唔喵~ 摸头 +3🪙（Lv.{self.st['level']} · 现有 {self.st['coins']}🪙）♡")
+        elif rel_y >= 0.64 and rel_x >= 0.52:
+            # Zone 3: Fluffy Fox Tail!
+            self.consecutive_pokes = 0
+            was_sulk = self.sulking
+            if was_sulk:
+                self.sulking = False
+                save_global_state(lambda s: s.__setitem__("sulking", False))
+            self.set_pose("cheer", 2.0)
+            self.grant_reward(4, 11, "pats", mood_delta=(14 if was_sulk else 8))
+            self.say(f"哇呀！rua 大尾巴好蓬松好舒服！隐藏彩蛋 +4🪙 ✨（现有 {self.st['coins']}🪙）")
         else:
+            # Zone 2: Cheek poke!
             self.consecutive_pokes += 1
             self.set_pose("poke", 1.7)
             if self.consecutive_pokes >= 5:
@@ -1307,7 +1331,7 @@ class FloatingGeminiPet:
                 self.say("不许一直戳我脸啦！真的生小气了！(｀へ´) 摸头才好！", 3800)
             else:
                 self.grant_reward(2, 6, "pokes", mood_delta=(2 if self.consecutive_pokes < 3 else -2))
-                self.say(responded_msg or f"不许乱戳啦！+2🪙（现有 {self.st['coins']}🪙）(>_<)")
+                self.say(responded_msg or f"不许乱戳脸颊啦！+2🪙（现有 {self.st['coins']}🪙）(>_<)")
 
     def on_wheel(self, e):
         idx = SIZES.index(self.size)
@@ -1397,17 +1421,88 @@ class FloatingGeminiPet:
         save_global_state(lambda s: s.setdefault("floating", dict(DEFAULT_FLOATING)).update({"enabled": False}))
         self.root.destroy()
 
-    def open_quick_chat(self):
-        """Launch standalone native Tk quick-chat window with Win32 foreground permission so keyboard + Chinese IME typing works 100%."""
+    def play_rps(self, user_choice):
+        """Play Rock-Paper-Scissors directly with the floating pet!"""
+        choices = ["rock", "scissors", "paper"]
+        labels = {"rock": "✊石头", "scissors": "✌️剪刀", "paper": "🖐️布"}
+        pet_choice = random.choice(choices)
         self.pending_prompt_until = 0.0
-        self.quick_chat_grace_until = time.time() + 2.0
-        w, h = 430, 420
+        self.sleeping = False
+        if user_choice == pet_choice:
+            self.set_pose("pat", 2.2)
+            self.grant_reward(6, 8, None, mood_delta=5)
+            self.say(f"我也出了 {labels[pet_choice]}！默契平局 +6🪙 ✨", 3400)
+        elif (user_choice == "rock" and pet_choice == "scissors") or (user_choice == "scissors" and pet_choice == "paper") or (user_choice == "paper" and pet_choice == "rock"):
+            self.set_pose("poke", 2.4)
+            self.grant_reward(18, 16, None, mood_delta=8)
+            self.say(f"呜哇！我出了 {labels[pet_choice]}，主人赢啦！奖励 +18🪙 🎉", 3800)
+        else:
+            self.set_pose("cheer", 2.4)
+            self.grant_reward(4, 6, None, mood_delta=10)
+            self.say(f"嘿嘿！我出了 {labels[pet_choice]}，Gemini 娘获胜！安慰奖 +4🪙 ✌", 3600)
+
+    def cast_starlight_magic(self):
+        now = time.time()
+        if now < self.magic_cooldown_until:
+            self.say(f"星光魔力充能中（还剩 {int(self.magic_cooldown_until - now) + 1}s）🪄", 2400)
+            return
+        if float(self.st.get("energy", 80)) < 8:
+            self.set_pose("sleep", 2.0)
+            self.say("魔力（精力）不足啦，先哄睡补觉再变魔术吧 💤", 3000)
+            return
+        self.magic_cooldown_until = now + 15.0
+        self.pending_prompt_until = 0.0
+        self.sleeping = False
+        roll = random.random()
+        if roll < 0.45:
+            bonus = random.randint(15, 38)
+            self.set_pose("cheer", 2.8)
+            self.grant_reward(bonus, 14, None, mood_delta=12, energy_delta=-6)
+            self.say(f"🪄 星光变魔术大成功！变出了 +{bonus}🪙 闪亮星币雨 ✨", 4000)
+        elif roll < 0.78:
+            snack_id, snack_name = random.choice([("candy", "⭐星芒糖"), ("fish", "🐟小鱼干"), ("daifuku", "🍓草莓大福"), ("boba", "🧋星云奶茶")])
+            def _gift(s):
+                inv = s.setdefault("inventory", {})
+                inv[snack_id] = int(inv.get(snack_id, 0)) + 1
+            save_global_state(_gift)
+            self.set_pose("eat", 2.6)
+            self.grant_reward(5, 12, None, mood_delta=10, energy_delta=-5)
+            self.say(f"🪄 叮咚！从星光帽里变出 1 份「{snack_name}」+5🪙 ✨", 4000)
+        else:
+            self.set_pose("pat", 2.6)
+            self.grant_reward(10, 18, None, mood_delta=20, energy_delta=-4)
+            self.say("🪄 彩虹狐尾星尘爆发！心情 +20% · +10🪙 · +18XP 🌈✨", 4000)
+
+    def sing_and_dance(self):
+        if float(self.st.get("energy", 80)) < 10:
+            self.set_pose("sleep", 2.0)
+            self.say("嗓子累啦（精力不足 10%），先哄睡休息一下再唱歌吧 💤", 3000)
+            return
+        self.pending_prompt_until = 0.0
+        self.sleeping = False
+        self.set_pose("cheer", 3.2)
+        self.grant_reward(12, 16, None, mood_delta=16, energy_delta=-8)
+        self.say("🎤 ♪ 啦啦啦~ 星芒异瞳为你打 call！心情 +16% · +12🪙 ♫✨", 4200)
+
+    def toggle_patrol(self):
+        self.patrol_mode = not self.patrol_mode
+        if not self.patrol_mode:
+            self.patrol_offset = 0.0
+            self.reposition_for_anchor(force=True)
+            self.say("巡逻散步结束，乖乖站回原地 ✨", 2600)
+        else:
+            self.say("开启巡逻散步模式！我去到处逛逛啦 🚶✨", 2800)
+
+    def open_quick_chat(self):
+        """Launch native Edge --app Chromium quick-chat window (100% native Windows IME + rich Markdown, zero clipped input!) with Tk fallback."""
+        self.pending_prompt_until = 0.0
+        self.quick_chat_grace_until = time.time() + 2.5
+        w, h = 468, 630
         vx, vy, vw, vh = get_virtual_screen_bounds(self.root)
         px = max(vx + 16, min(vx + vw - w - 16, int(self.win_x - w + self.win_width())))
-        py = max(vy + 16, min(vy + vh - h - 56, int(self.win_y - h + 40)))
+        py = max(vy + 16, min(vy + vh - h - 56, int(self.win_y - h + 80)))
         if sys.platform == "win32":
             try:
-                # Explicitly allow the child quick-chat process to take foreground keyboard focus!
                 ctypes.windll.user32.AllowSetForegroundWindow(-1)
             except Exception:
                 pass
@@ -1487,6 +1582,18 @@ class FloatingGeminiPet:
             out_m.add_command(label=f"{'✓ ' if self.outfit == oid else '   '}{nm}", command=lambda x=oid: self.equip_outfit(x))
         m.add_cascade(label=f"🎀 切换换装（已购 {len(owned)}/8）", menu=out_m)
 
+        # Interactive Fun submenu (RPS / Magic / Sing / Patrol)
+        fun_m = tk.Menu(m, tearoff=0)
+        rps_m = tk.Menu(fun_m, tearoff=0)
+        rps_m.add_command(label="✊ 出石头", command=lambda: self.play_rps("rock"))
+        rps_m.add_command(label="✌️ 出剪刀", command=lambda: self.play_rps("scissors"))
+        rps_m.add_command(label="🖐️ 出布", command=lambda: self.play_rps("paper"))
+        fun_m.add_cascade(label="✊ 剪刀石头布 (+星币)", menu=rps_m)
+        fun_m.add_command(label="🪄 星光变魔术 (随机掉落星币/零食)", command=self.cast_starlight_magic)
+        fun_m.add_command(label="🎤 唱歌打 call (+心情/+星币)", command=self.sing_and_dance)
+        fun_m.add_command(label=f"{'✓ ' if self.patrol_mode else '   '}🚶 巡逻散步模式", command=self.toggle_patrol)
+        m.add_cascade(label="🎮 趣味互动（猜拳/魔术/唱歌/散步）", menu=fun_m)
+
         # Jobs submenu
         jb_m = tk.Menu(m, tearoff=0)
         for jid, jlabel, *_ in JOBS:
@@ -1555,8 +1662,15 @@ class FloatingGeminiPet:
         if self.pose_until > 0 and now >= self.pose_until:
             self.set_pose("sleep" if self.sleeping else ("poke" if self.sulking else ("cheer" if self.active_job else "idle")), 0)
 
-        # Smooth idle breathing bob
-        bob = math.sin(now * (1.8 if self.sleeping else 3.1)) * (2.2 if self.sleeping else 3.5)
+        # Smooth idle breathing bob + optional patrol walk
+        if self.patrol_mode and not self.sleeping and not self.dragging:
+            self.patrol_offset += self.patrol_dir * 1.4
+            if abs(self.patrol_offset) >= 140:
+                self.patrol_dir *= -1.0
+            bob = abs(math.sin(now * 6.5)) * -5.5
+            self.reposition_for_anchor(force=False)
+        else:
+            bob = math.sin(now * (1.8 if self.sleeping else 3.1)) * (2.2 if self.sleeping else 3.5)
         cx = self.win_width() // 2
         cy = self.sprite_bottom_y() + bob
         self.canvas.coords(self.img_item, cx, cy)
@@ -1637,46 +1751,552 @@ class FloatingGeminiPet:
         self.root.after(40, self.tick)
 
 
+def find_chromium_app_exe():
+    """Find installed Microsoft Edge or Google Chrome binary for native --app quick-chat window."""
+    candidates = [
+        r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+        r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        os.path.expandvars(r"%LOCALAPPDATA%\Microsoft\Edge\Application\msedge.exe"),
+        r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+        r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+        os.path.expandvars(r"%LOCALAPPDATA%\Google\Chrome\Application\chrome.exe"),
+    ]
+    for p in candidates:
+        if p and os.path.isfile(p):
+            return p
+    return None
+
+
+QUICK_CHAT_HTML = r"""<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width,initial-scale=1" />
+<title>🦊 Gemini 娘 · AI 快捷对话</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0; padding: 0; height: 100%; overflow: hidden;
+    background: #FAF6FA; color: #272142;
+    font-family: "Microsoft YaHei UI", "PingFang SC", system-ui, -apple-system, sans-serif;
+    font-size: 13.5px;
+  }
+  .wrap { display: flex; flex-direction: column; height: 100dvh; width: 100%; }
+  .top {
+    flex: 0 0 auto; padding: 8px 10px 6px;
+    background: linear-gradient(90deg, #F4ECFF, #FFF5FB);
+    border-bottom: 1px dashed rgba(125, 110, 185, 0.35);
+    display: flex; flex-direction: column; gap: 6px;
+  }
+  .row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+  .pill {
+    border: 1px solid rgba(88, 73, 184, 0.28); background: #fff; color: #272142;
+    border-radius: 999px; padding: 3px 9px; font-size: 12px; font-weight: 600; cursor: pointer;
+    transition: all 0.12s ease;
+  }
+  .pill:hover { border-color: #5849B8; color: #5849B8; }
+  .pill.active { background: #1E6E58; color: #fff; border-color: #1E6E58; }
+  .pill.fun { background: #FFF8EB; border-color: rgba(217,155,38,0.45); color: #8A5300; }
+  select.model-sel {
+    flex: 1; min-width: 140px; height: 28px; padding: 0 8px; border-radius: 8px;
+    border: 1px solid rgba(125, 110, 185, 0.35); background: #fff; color: #272142;
+    font-family: ui-monospace, Consolas, monospace; font-size: 12px;
+  }
+  .btn-sm {
+    height: 28px; padding: 0 9px; border-radius: 8px; border: 1px solid rgba(88,73,184,0.32);
+    background: #fff; color: #5849B8; font-size: 12px; font-weight: 600; cursor: pointer;
+  }
+  .btn-sm:hover { background: #F1ECFF; }
+  .cost-bar {
+    font-size: 11.5px; color: #5849B8; background: rgba(88,73,184,0.08);
+    padding: 4px 8px; border-radius: 8px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .feed {
+    flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 10px 12px;
+    display: flex; flex-direction: column; gap: 10px;
+  }
+  .msg { display: flex; flex-direction: column; max-width: 90%; gap: 3px; }
+  .msg.user { align-self: flex-end; align-items: flex-end; }
+  .msg.assistant { align-self: flex-start; align-items: flex-start; }
+  .meta { font-size: 11px; color: #786F96; }
+  .bubble {
+    padding: 8px 12px; border-radius: 14px; line-height: 1.55; word-break: break-word;
+    user-select: text; -webkit-user-select: text;
+  }
+  .msg.user .bubble { background: #5849B8; color: #fff; border-bottom-right-radius: 4px; }
+  .msg.assistant .bubble {
+    background: #fff; color: #272142; border: 1px solid rgba(125, 110, 185, 0.28);
+    border-bottom-left-radius: 4px; box-shadow: 0 2px 8px rgba(45, 32, 95, 0.06);
+  }
+  .bubble pre {
+    margin: 6px 0; padding: 8px 10px; border-radius: 8px; overflow-x: auto;
+    background: #F4F1FA; border: 1px solid rgba(125,110,185,0.22);
+    font-family: ui-monospace, Consolas, monospace; font-size: 12px;
+  }
+  .bubble code {
+    background: rgba(88,73,184,0.1); padding: 1px 4px; border-radius: 4px;
+    font-family: ui-monospace, Consolas, monospace; font-size: 12px;
+  }
+  .bubble pre code { background: none; padding: 0; }
+  .composer {
+    flex: 0 0 auto; padding: 8px 10px 10px;
+    background: #fff; border-top: 1px solid rgba(125, 110, 185, 0.25);
+    display: flex; gap: 8px; align-items: flex-end;
+  }
+  textarea {
+    flex: 1; resize: none; min-height: 40px; max-height: 120px; padding: 8px 10px;
+    border-radius: 10px; border: 1.5px solid rgba(125, 110, 185, 0.36);
+    font-family: inherit; font-size: 13.5px; line-height: 1.4; color: #272142; background: #FDFBFF;
+    outline: none;
+  }
+  textarea:focus { border-color: #5849B8; background: #fff; }
+  .send-btn {
+    height: 40px; padding: 0 16px; border: none; border-radius: 10px;
+    background: #5849B8; color: #fff; font-size: 13.5px; font-weight: 700; cursor: pointer;
+  }
+  .send-btn:hover { background: #493AA8; }
+  .send-btn:disabled { opacity: 0.55; cursor: not-allowed; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <div class="top">
+    <div class="row" style="justify-content:space-between;">
+      <div id="envRow" class="row"></div>
+      <div class="row">
+        <button class="pill fun" id="btnPat" title="摸头 +3🪙">💕摸头</button>
+        <button class="pill fun" id="btnRps" title="来一局猜拳">✊猜拳</button>
+        <button class="pill fun" id="btnMagic" title="星光变魔术">🪄魔术</button>
+      </div>
+    </div>
+    <div class="row">
+      <select id="modelSel" class="model-sel"></select>
+      <button id="pullBtn" class="btn-sm">🔄 拉取全模型</button>
+    </div>
+    <div id="costBar" class="cost-bar">读取额度与费用中…</div>
+  </div>
+  <div id="feed" class="feed"></div>
+  <div class="composer">
+    <textarea id="inp" rows="1" placeholder="输入消息回车发送（支持中文输入法，Shift+Enter 换行）…"></textarea>
+    <button id="sendBtn" class="send-btn">发送</button>
+  </div>
+</div>
+<script>
+const TOKEN = new URLSearchParams(location.search).get("t") || "";
+async function api(path, body) {
+  const opts = { method: body !== undefined ? "POST" : "GET", headers: { "X-Token": TOKEN } };
+  if (body !== undefined) {
+    opts.headers["Content-Type"] = "application/json";
+    opts.body = JSON.stringify(body);
+  }
+  const r = await fetch(path, opts);
+  return await r.json();
+}
+function esc(s) {
+  return String(s || "").replace(/[&<>"]/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+}
+function renderMd(raw) {
+  let s = esc(raw);
+  s = s.replace(/```([\w-]*)\n?([\s\S]*?)```/g, (_, _l, code) => `<pre><code>${code}</code></pre>`);
+  s = s.replace(/`([^`\n]+)`/g, "<code>$1</code>");
+  s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>");
+  s = s.replace(/\n/g, "<br>");
+  return s;
+}
+const feed = document.getElementById("feed");
+const inp = document.getElementById("inp");
+const sendBtn = document.getElementById("sendBtn");
+const envRow = document.getElementById("envRow");
+const modelSel = document.getElementById("modelSel");
+const costBar = document.getElementById("costBar");
+let busy = false;
+
+function addMsg(role, sender, text, meta) {
+  const row = document.createElement("div");
+  row.className = "msg " + (role === "user" ? "user" : "assistant");
+  const m = document.createElement("div");
+  m.className = "meta";
+  m.textContent = meta ? `${sender} · ${meta}` : sender;
+  const b = document.createElement("div");
+  b.className = "bubble";
+  b.innerHTML = role === "user" ? esc(text).replace(/\n/g, "<br>") : renderMd(text);
+  row.appendChild(m);
+  row.appendChild(b);
+  feed.appendChild(row);
+  feed.scrollTop = feed.scrollHeight;
+}
+
+function renderCost(t) {
+  const agy = t.agyText ? `📡 ${t.agyText}  |  ` : "";
+  costBar.textContent = `${agy}💬 本话 ${t.sessTok}t · ¥${Number(t.sessCny || 0).toFixed(3)}（累计 ¥${Number(t.globCny || 0).toFixed(3)}）`;
+}
+
+function fillModels(models, current) {
+  modelSel.innerHTML = "";
+  const uniq = Array.from(new Set([current, ...(models || [])].filter(Boolean)));
+  for (const id of uniq.slice(0, 120)) {
+    const o = document.createElement("option");
+    o.value = id;
+    o.textContent = id;
+    if (id === current) o.selected = true;
+    modelSel.appendChild(o);
+  }
+}
+
+async function loadBundle(renderHistory) {
+  const d = await api("/api/bundle");
+  envRow.innerHTML = "";
+  for (const item of (d.envList || []).slice(0, 5)) {
+    const btn = document.createElement("button");
+    btn.className = "pill" + (d.cfg.keySource === "env" && d.cfg.envVar === item.envVar ? " active" : "");
+    btn.textContent = (btn.classList.contains("active") ? "✓ " : "🌿 ") + item.shortLabel;
+    btn.onclick = async () => {
+      await api("/api/switch-env", { envVar: item.envVar });
+      await loadBundle(false);
+    };
+    envRow.appendChild(btn);
+  }
+  fillModels(d.models, d.cfg.model);
+  renderCost(d.telemetry);
+  if (renderHistory) {
+    feed.innerHTML = "";
+    const msgs = d.messages || [];
+    if (!msgs.length) {
+      addMsg("assistant", "🦊 Gemini 娘", "主人你好呀 ✨ 直接打字就能和我聊天（共享主面板上下文与计费）！");
+    } else {
+      for (const m of msgs) {
+        const u = m.usage;
+        const meta = u ? `↑${u.input||0} ↓${u.output||0}t · ¥${Number(u.costCny||0).toFixed(3)}` : "";
+        addMsg(m.role, m.role === "user" ? "我" : `🦊 ${m.model || "Gemini 娘"}`, m.content, meta);
+      }
+    }
+  }
+}
+
+modelSel.onchange = async () => {
+  await api("/api/model", { model: modelSel.value });
+};
+
+document.getElementById("pullBtn").onclick = async () => {
+  const btn = document.getElementById("pullBtn");
+  btn.textContent = "⏳ 拉取中…";
+  const d = await api("/api/models", {});
+  fillModels(d.models, d.current);
+  btn.textContent = `🔄 已拉取(${(d.models||[]).length})`;
+  setTimeout(() => { btn.textContent = "🔄 拉取全模型"; }, 1800);
+};
+
+async function doAction(act) {
+  const r = await api("/api/action", { action: act });
+  if (r.line) addMsg("assistant", "✨ 互动反馈", r.line);
+}
+document.getElementById("btnPat").onclick = () => doAction("pat");
+document.getElementById("btnRps").onclick = () => doAction("rps");
+document.getElementById("btnMagic").onclick = () => doAction("magic");
+
+async function doSend() {
+  if (busy) return;
+  const txt = inp.value.trim();
+  if (!txt) return;
+  inp.value = "";
+  inp.style.height = "40px";
+  busy = true;
+  sendBtn.disabled = true;
+  sendBtn.textContent = "思考中…";
+  addMsg("user", "我", txt);
+  try {
+    const r = await api("/api/chat", { message: txt });
+    const u = r.usage;
+    const meta = u ? `↑${u.input} ↓${u.output}t · $${Number(u.costUsd||0).toFixed(4)} (¥${Number(u.costCny||0).toFixed(3)})` : "";
+    addMsg("assistant", r.ok ? "🦊 Gemini 娘" : "⚠️ 提示", r.reply, meta);
+    if (r.telemetry) renderCost(r.telemetry);
+  } catch (e) {
+    addMsg("assistant", "⚠️ 提示", "请求失败：" + e);
+  } finally {
+    busy = false;
+    sendBtn.disabled = false;
+    sendBtn.textContent = "发送";
+    inp.focus();
+  }
+}
+
+sendBtn.onclick = doSend;
+inp.addEventListener("keydown", (e) => {
+  if (e.key === "Enter" && !e.shiftKey && !e.isComposing && e.keyCode !== 229) {
+    e.preventDefault();
+    doSend();
+  }
+});
+inp.addEventListener("input", () => {
+  inp.style.height = "40px";
+  inp.style.height = Math.min(120, inp.scrollHeight) + "px";
+});
+
+setInterval(() => { fetch("/api/heartbeat?t=" + encodeURIComponent(TOKEN)).catch(() => {}); }, 2500);
+window.addEventListener("beforeunload", () => {
+  try { navigator.sendBeacon("/api/bye?t=" + encodeURIComponent(TOKEN)); } catch (_) {}
+});
+
+loadBundle(true).then(() => inp.focus());
+</script>
+</body>
+</html>
+"""
+
+
+def run_web_quick_chat(px=None, py=None):
+    """Serve quick-chat on localhost and open in a native Edge/Chrome --app window (100% native Windows IME + crisp UI!)."""
+    browser_exe = find_chromium_app_exe()
+    if not browser_exe:
+        return False
+
+    token = secrets.token_urlsafe(16)
+    last_hb = {"t": time.time(), "bye": False}
+    server_ref = {"s": None}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def _check_tok(self):
+            qs = urllib.parse.parse_qs(urllib.parse.urlparse(self.path).query)
+            tok = self.headers.get("X-Token") or (qs.get("t") or [""])[0]
+            return tok == token
+
+        def _send_json(self, code, obj):
+            raw = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(raw)))
+            self.end_headers()
+            self.wfile.write(raw)
+
+        def do_GET(self):
+            p = urllib.parse.urlparse(self.path).path
+            if not self._check_tok():
+                self.send_response(403)
+                self.end_headers()
+                return
+            last_hb["t"] = time.time()
+            if p == "/" or p == "/quick-chat":
+                raw = QUICK_CHAT_HTML.encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("Content-Length", str(len(raw)))
+                self.end_headers()
+                self.wfile.write(raw)
+                return
+            if p == "/api/heartbeat":
+                self._send_json(200, {"ok": True})
+                return
+            if p == "/api/bundle":
+                cur_cfg, _, env_list = resolve_effective_api_config()
+                models = [cur_cfg.get("model", "")] + BUILTIN_MODELS.get(cur_cfg.get("provider", "deepseek"), [])
+                msgs = []
+                try:
+                    if os.path.exists(CHAT_HISTORY_FILE):
+                        hd = json.load(open(CHAT_HISTORY_FILE, "r", encoding="utf-8"))
+                        ss = next((s for s in hd.get("sessions", []) if s.get("id") == hd.get("activeSessionId")), (hd.get("sessions") or [{}])[0])
+                        msgs = ss.get("messages", [])[-16:]
+                except Exception:
+                    pass
+                safe_cfg = {k: v for k, v in cur_cfg.items() if k != "apiKey"}
+                self._send_json(200, {
+                    "cfg": safe_cfg,
+                    "envList": [{"envVar": e["envVar"], "shortLabel": e["shortLabel"]} for e in env_list],
+                    "models": models,
+                    "messages": msgs,
+                    "telemetry": load_telemetry_summary(),
+                })
+                return
+            self.send_response(404)
+            self.end_headers()
+
+        def do_POST(self):
+            p = urllib.parse.urlparse(self.path).path
+            if not self._check_tok():
+                self.send_response(403)
+                self.end_headers()
+                return
+            last_hb["t"] = time.time()
+            if p == "/api/bye":
+                last_hb["bye"] = True
+                self._send_json(200, {"ok": True})
+                return
+            n = int(self.headers.get("Content-Length", "0") or "0")
+            try:
+                body = json.loads(self.rfile.read(n).decode("utf-8")) if n > 0 else {}
+            except Exception:
+                body = {}
+            if p == "/api/switch-env":
+                switch_floating_env_api(body.get("envVar", ""))
+                self._send_json(200, {"ok": True})
+                return
+            if p == "/api/model":
+                save_floating_model(body.get("model", ""))
+                self._send_json(200, {"ok": True})
+                return
+            if p == "/api/models":
+                ms = fetch_floating_models()
+                cur_cfg, _, _ = resolve_effective_api_config()
+                self._send_json(200, {"models": ms, "current": cur_cfg.get("model", "")})
+                return
+            if p == "/api/action":
+                act = body.get("action")
+                line = ""
+                if act == "pat":
+                    def _pat(s):
+                        s["sulking"] = False
+                        s["coins"] = int(s.get("coins", 0)) + 3
+                        s["xp"] = float(s.get("xp", 0)) + 9
+                        s["mood"] = min(100.0, float(s.get("mood", 85)) + 6.0)
+                        s["lastQuickReply"] = "呼噜呼噜~ 快捷窗摸头 +3🪙 ♡"
+                        s["lastQuickReplyTs"] = int(time.time() * 1000)
+                    st = save_global_state(_pat)
+                    line = f"呼噜呼噜~ 摸头成功 +3🪙（Lv.{st['level']} · 现有 {st['coins']}🪙）♡"
+                elif act == "rps":
+                    uc = random.choice(["rock", "scissors", "paper"])
+                    pc = random.choice(["rock", "scissors", "paper"])
+                    lb = {"rock": "✊石头", "scissors": "✌️剪刀", "paper": "🖐️布"}
+                    if uc == pc:
+                        rew, txt = 6, f"你出 {lb[uc]} vs 我出 {lb[pc]} → 默契平局 +6🪙 ✨"
+                    elif (uc == "rock" and pc == "scissors") or (uc == "scissors" and pc == "paper") or (uc == "paper" and pc == "rock"):
+                        rew, txt = 18, f"你出 {lb[uc]} vs 我出 {lb[pc]} → 主人获胜 +18🪙 🎉"
+                    else:
+                        rew, txt = 4, f"你出 {lb[uc]} vs 我出 {lb[pc]} → Gemini 娘赢啦！安慰奖 +4🪙 ✌"
+                    def _rps(s):
+                        s["coins"] = int(s.get("coins", 0)) + rew
+                        s["xp"] = float(s.get("xp", 0)) + 10
+                        s["lastQuickReply"] = txt[:44]
+                        s["lastQuickReplyTs"] = int(time.time() * 1000)
+                    save_global_state(_rps)
+                    line = txt
+                elif act == "magic":
+                    bonus = random.randint(12, 32)
+                    txt = f"🪄 星光变魔术！叮咚掉落 +{bonus}🪙 闪亮星币 ✨"
+                    def _mg(s):
+                        s["coins"] = int(s.get("coins", 0)) + bonus
+                        s["mood"] = min(100.0, float(s.get("mood", 85)) + 10.0)
+                        s["lastQuickReply"] = txt
+                        s["lastQuickReplyTs"] = int(time.time() * 1000)
+                    save_global_state(_mg)
+                    line = txt
+                self._send_json(200, {"ok": True, "line": line})
+                return
+            if p == "/api/chat":
+                txt = str(body.get("message") or "").strip()
+                if not txt:
+                    self._send_json(200, {"ok": False, "reply": "请输入内容哦~"})
+                    return
+                st_now = load_global_state()
+                ok, reply, usage_info = call_configured_llm(txt, st_now)
+                if ok:
+                    short = reply.replace("\n", " ")[:40]
+                    def _reward(s):
+                        s["sulking"] = False
+                        s["coins"] = int(s.get("coins", 0)) + 4
+                        s["xp"] = float(s.get("xp", 0)) + 8
+                        s["mood"] = min(100.0, float(s.get("mood", 85)) + 6.0)
+                        s["lastQuickReply"] = short + ("…" if len(reply) > 40 else "")
+                        s["lastQuickReplyTs"] = int(time.time() * 1000)
+                    save_global_state(_reward)
+                self._send_json(200, {
+                    "ok": ok,
+                    "reply": reply,
+                    "usage": usage_info,
+                    "telemetry": load_telemetry_summary(),
+                })
+                return
+            self.send_response(404)
+            self.end_headers()
+
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    server_ref["s"] = httpd
+    port = httpd.server_address[1]
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+
+    profile_dir = os.path.join(GLOBAL_DIR, "quick_chat_edge_profile")
+    os.makedirs(profile_dir, exist_ok=True)
+    url = f"http://127.0.0.1:{port}/?t={token}"
+    args = [
+        browser_exe,
+        f"--app={url}",
+        "--window-size=470,635",
+        f"--user-data-dir={profile_dir}",
+        "--no-first-run",
+        "--no-default-browser-check",
+    ]
+    if px is not None and py is not None:
+        args.append(f"--window-position={int(px)},{int(py)}")
+
+    proc = subprocess.Popen(args, close_fds=True)
+    # Wait until user closes the Edge app window (heartbeat stops or bye beacon arrives)
+    started = time.time()
+    while True:
+        time.sleep(0.5)
+        if last_hb["bye"]:
+            time.sleep(0.3)
+            break
+        if time.time() - started > 10.0 and (time.time() - last_hb["t"]) > 7.5:
+            break
+        if proc.poll() is not None and (time.time() - last_hb["t"]) > 4.0:
+            break
+    try:
+        httpd.shutdown()
+        httpd.server_close()
+    except Exception:
+        pass
+    return True
+
+
 def run_standalone_quick_chat(px=None, py=None):
-    """Independent normal Tk window (NO overrideredirect!) so Windows keyboard & Chinese IME typing works 100% cleanly."""
+    """Launch native Edge --app quick-chat (guaranteed Windows Chinese IME + rich Markdown!), falling back to fixed Tk if no browser."""
     os.makedirs(GLOBAL_DIR, exist_ok=True)
     if os.path.exists(QUICK_CHAT_PID_FILE):
         try:
             old_pid = int(open(QUICK_CHAT_PID_FILE, "r", encoding="utf-8").read().strip() or "0")
             if is_pid_alive(old_pid):
-                if sys.platform == "win32":
-                    # Bring existing quick-chat window to foreground cleanly
-                    user32 = ctypes.windll.user32
-                    EnumProc = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
-                    def _focus_cb(hwnd, _lp):
-                        pid = wt.DWORD()
-                        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
-                        if pid.value == old_pid and user32.IsWindowVisible(hwnd):
-                            user32.ShowWindow(hwnd, 9)
-                            user32.SetForegroundWindow(hwnd)
-                            return False
-                        return True
-                    user32.EnumWindows(EnumProc(_focus_cb), 0)
                 return
         except Exception:
             pass
     with open(QUICK_CHAT_PID_FILE, "w", encoding="utf-8") as f:
         f.write(str(os.getpid()))
 
+    try:
+        try:
+            if run_web_quick_chat(px=px, py=py):
+                return
+        except Exception:
+            pass
+
+        # Fallback: Fixed Tk quick-chat (pack bottom input bar BEFORE chat log so it NEVER clips off-screen!)
+        _run_fallback_tk_quick_chat(px=px, py=py)
+    finally:
+        try:
+            if os.path.exists(QUICK_CHAT_PID_FILE) and int(open(QUICK_CHAT_PID_FILE).read().strip() or "0") == os.getpid():
+                os.remove(QUICK_CHAT_PID_FILE)
+        except Exception:
+            pass
+
+
+def _run_fallback_tk_quick_chat(px=None, py=None):
     root = tk.Tk()
     root.title("🦊 Gemini 娘 · AI 快捷对话（共享上下文 & 计费）")
-    w, h = 440, 440
+    w, h = 460, 560
     vx, vy, vw, vh = get_virtual_screen_bounds(root)
     x = max(vx + 16, min(vx + vw - w - 16, int(px) if px is not None else vx + vw - w - 40))
     y = max(vy + 16, min(vy + vh - h - 60, int(py) if py is not None else vy + vh - h - 90))
     root.geometry(f"{w}x{h}+{x}+{y}")
+    root.minsize(360, 420)
     root.configure(bg="#FAF6FA")
-    # Default topmost OFF during initial focus handoff so Windows IME & keyboard focus NEVER get blocked; toggleable anytime!
     topmost_var = tk.BooleanVar(value=False)
     root.wm_attributes("-topmost", False)
 
     top_bar = tk.Frame(root, bg="#FAF6FA")
-    top_bar.pack(fill="x", padx=10, pady=(8, 3))
+    top_bar.pack(side="top", fill="x", padx=10, pady=(8, 3))
     env_btn_frame = tk.Frame(top_bar, bg="#FAF6FA")
     env_btn_frame.pack(side="left")
     tk.Checkbutton(
@@ -1685,7 +2305,7 @@ def run_standalone_quick_chat(px=None, py=None):
     ).pack(side="right")
 
     model_bar = tk.Frame(root, bg="#FAF6FA")
-    model_bar.pack(fill="x", padx=10, pady=(0, 3))
+    model_bar.pack(side="top", fill="x", padx=10, pady=(0, 3))
     model_var = tk.StringVar(value="")
     model_menu_btn = tk.Menubutton(model_bar, textvariable=model_var, bg="#FFFFFF", fg="#272142", font=("Microsoft YaHei UI", -12), relief="solid", bd=1, padx=8, pady=2, anchor="w")
     model_menu_btn.pack(side="left", fill="x", expand=True)
@@ -1693,7 +2313,19 @@ def run_standalone_quick_chat(px=None, py=None):
     model_menu_btn.config(menu=model_menu)
 
     cost_lbl = tk.Label(root, text="", bg="#F2ECF8", fg="#5849B8", font=("Microsoft YaHei UI", -11), anchor="w", padx=8, pady=3)
-    cost_lbl.pack(fill="x", padx=10, pady=(0, 4))
+    cost_lbl.pack(side="top", fill="x", padx=10, pady=(0, 4))
+
+    # CRITICAL: Pack bottom composer bar BEFORE the expandable chat log so the input box is NEVER pushed off-screen!
+    bar = tk.Frame(root, bg="#FAF6FA")
+    bar.pack(side="bottom", fill="x", padx=10, pady=(4, 10))
+    inp = tk.Text(
+        bar, height=2, wrap="word", bg="#FFFFFF", fg="#272142",
+        insertbackground="#5849B8", font=("Microsoft YaHei UI", -13),
+        relief="solid", bd=1, padx=6, pady=4, takefocus=1, undo=True,
+    )
+    inp.pack(side="left", fill="x", expand=True)
+    btn = tk.Button(bar, text="发送", bg="#5849B8", fg="#FFFFFF", font=("Microsoft YaHei UI", -12, "bold"), relief="flat", padx=14, pady=8)
+    btn.pack(side="right", padx=(6, 0))
 
     def refresh_cost_bar():
         t = load_telemetry_summary()
@@ -1738,8 +2370,8 @@ def run_standalone_quick_chat(px=None, py=None):
 
     refresh_api_bar()
 
-    log = tk.Text(root, wrap="word", bg="#FFFFFF", fg="#272142", font=("Microsoft YaHei UI", -13), relief="solid", bd=1, padx=8, pady=6, state="disabled")
-    log.pack(fill="both", expand=True, padx=10, pady=(0, 6))
+    log = tk.Text(root, height=8, wrap="word", bg="#FFFFFF", fg="#272142", font=("Microsoft YaHei UI", -13), relief="solid", bd=1, padx=8, pady=6, state="disabled")
+    log.pack(side="top", fill="both", expand=True, padx=10, pady=(0, 4))
 
     def append_log(sender, content, meta=""):
         log.config(state="normal")
@@ -1759,17 +2391,6 @@ def run_standalone_quick_chat(px=None, py=None):
     except Exception:
         pass
 
-    bar = tk.Frame(root, bg="#FAF6FA")
-    bar.pack(fill="x", padx=10, pady=(0, 10))
-    inp = tk.Text(
-        bar, height=2, wrap="word", bg="#FFFFFF", fg="#272142",
-        insertbackground="#5849B8", font=("Microsoft YaHei UI", -13),
-        relief="solid", bd=1, padx=6, pady=4, takefocus=1, undo=True,
-    )
-    inp.pack(side="left", fill="x", expand=True)
-    btn = tk.Button(bar, text="发送", bg="#5849B8", fg="#FFFFFF", font=("Microsoft YaHei UI", -12, "bold"), relief="flat", padx=14, pady=8)
-    btn.pack(side="right", padx=(6, 0))
-
     def activate_input(_evt=None):
         force_win32_activate(root)
         inp.focus_force()
@@ -1780,7 +2401,7 @@ def run_standalone_quick_chat(px=None, py=None):
     busy = {"v": False}
 
     def do_send(evt=None):
-        if evt and (evt.state & 0x0001):  # Shift+Enter -> newline
+        if evt and (evt.state & 0x0001):
             return None
         if busy["v"]:
             return "break"
