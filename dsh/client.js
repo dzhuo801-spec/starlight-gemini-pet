@@ -39,7 +39,7 @@
       const SIZE_KEY = "dsh-starlight-gemini-pet:size";
       const HIDDEN_KEY = "dsh-starlight-gemini-pet:hidden";
       const HANDLED_TS_KEY = "dsh-starlight-gemini-pet:lastPanelAt";
-      const ASSET_VER = "550";
+      const ASSET_VER = "551";
       const SIZES = [
         { label: "小 (104px)", val: 104 },
         { label: "中 (136px)", val: 136 },
@@ -466,22 +466,26 @@
         const localStyleLockRef = useRef({ style: "", until: 0 });
         const activityRef = useRef("idle");
 
-        // Spring physics & patrol AI state
+        // Spring physics & smooth patrol AI state
         const physRef = useRef({
           sx: 1, sy: 1, sxV: 0, syV: 0,
           rot: 0, rotV: 0,
           jumpY: 0, jumpVy: 0,
-          facing: 1,
+          bob: 0,
+          facing: 1, visualFacing: 1,
           animMode: "", animStart: 0, animUntil: 0, animFxAccum: 0,
-          pDir: 1, pState: "walk", pStateUntil: 0, pPhase: 0, pStepFx: 0,
+          pDir: 1, pState: "walk", pStateStart: 0, pStateUntil: 0, pPhase: 0, pStepFx: 0, pLookTurned: false,
         });
 
         dockModeRef.current = dockMode;
         composerRectRef.current = composerRect;
         sizeRef.current = size;
         patrolRef.current = patrol;
-        composerOffRef.current = composerOffsetX;
-        posRef.current = pos;
+        // CRITICAL: Never overwrite live patrol coordinates when React re-renders (poll / fx / bubble / hover)!
+        if (!patrol) {
+          composerOffRef.current = composerOffsetX;
+          posRef.current = pos;
+        }
 
         const flashBubble = useCallback((text, ms = 3600) => {
           setLocalBubble(text);
@@ -628,14 +632,16 @@
               if (!patrolRef.current) ph.facing = 1;
             }
 
-            // 3. Butter-Smooth GPU-Composited 60FPS Autonomous Patrol (ZERO React re-renders during motion!)
+            // 3. Butter-Smooth GPU-Composited 60FPS Autonomous Patrol (ZERO snapback, ZERO manic flipping!)
             if (patrolRef.current && !dragRef.current) {
               if (t >= ph.pStateUntil) {
                 const roll = Math.random();
-                if ((ph.pState === "walk" || ph.pState === "hop_skip") && roll < 0.36) {
+                ph.pStateStart = t;
+                ph.pLookTurned = false;
+                if ((ph.pState === "walk" || ph.pState === "hop_skip") && roll < 0.34) {
                   ph.pState = "look_around";
-                  ph.pStateUntil = t + 2.0 + Math.random() * 1.8;
-                  if (Math.random() < 0.5) {
+                  ph.pStateUntil = t + 2.4 + Math.random() * 1.4;
+                  if (Math.random() < 0.45) {
                     const lines = [
                       "巡逻中~ 工作台一切星光正常 ✨",
                       "哒哒哒~ 发现一颗野生星星 ⭐！",
@@ -644,38 +650,41 @@
                     ];
                     flashBubble(lines[Math.floor(Math.random() * lines.length)], 2600);
                   }
-                } else if (roll < 0.54) {
-                  ph.pState = "twirl";
-                  ph.pStateUntil = t + 0.9;
-                  ph.jumpVy = 185;
-                  flashPose("cheer", 900);
-                  emitFx(["✨", "⭐", "♡"], 4);
-                } else if (roll < 0.78) {
+                } else if (roll < 0.43) {
+                  // Single gentle happy hop (NO frantic 10Hz strobe flipping!)
+                  ph.pState = "happy_hop";
+                  ph.pStateUntil = t + 0.95;
+                  ph.jumpVy = 148;
+                  flashPose("cheer", 950);
+                  emitFx(["✨", "⭐", "♡"], 3);
+                } else if (roll < 0.60) {
                   ph.pState = "hop_skip";
-                  ph.pStateUntil = t + 1.6 + Math.random() * 1.4;
-                  if (Math.random() < 0.35) ph.pDir *= -1;
-                  flashPose("cheer", 1600);
+                  ph.pStateUntil = t + 1.8 + Math.random() * 1.4;
+                  if (Math.random() < 0.30) ph.pDir *= -1;
+                  flashPose("cheer", 1800);
                 } else {
                   ph.pState = "walk";
-                  ph.pStateUntil = t + 2.8 + Math.random() * 2.4;
-                  if (Math.random() < 0.25) ph.pDir *= -1;
+                  ph.pStateUntil = t + 3.0 + Math.random() * 2.4;
+                  if (Math.random() < 0.22) ph.pDir *= -1;
                 }
               }
 
               if (ph.pState === "walk" || ph.pState === "hop_skip") {
-                const spd = ph.pState === "hop_skip" ? 132 : 82;
+                const isSkip = ph.pState === "hop_skip";
+                const spd = isSkip ? 90 : 60;
                 const curSize = sizeRef.current || 136;
                 const cr = composerRectRef.current;
                 const useComposer = dockModeRef.current === "composer" && cr && cr.width > curSize + 24;
 
                 if (useComposer) {
-                  const maxOff = Math.max(12, cr.width - curSize - 12);
+                  const minOff = 12;
+                  const maxOff = Math.max(minOff + 20, cr.width - curSize - 12);
                   let nextOff = composerOffRef.current + ph.pDir * spd * dt;
                   if (nextOff >= maxOff) {
                     nextOff = maxOff;
                     ph.pDir = -1;
-                  } else if (nextOff <= 12) {
-                    nextOff = 12;
+                  } else if (nextOff <= minOff) {
+                    nextOff = minOff;
                     ph.pDir = 1;
                   }
                   composerOffRef.current = nextOff;
@@ -698,26 +707,31 @@
                 }
 
                 ph.facing = ph.pDir >= 0 ? 1 : -1;
-                ph.pPhase += dt * (ph.pState === "hop_skip" ? 13.5 : 9.4);
+                ph.pPhase += dt * (isSkip ? 6.8 : 5.2);
                 const arc = Math.abs(Math.sin(ph.pPhase));
-                extraBob = Math.max(extraBob, arc * (ph.pState === "hop_skip" ? 16 : 9.5));
-                tgtRot += Math.sin(ph.pPhase) * (ph.pState === "hop_skip" ? 10 : 7.2);
-                const sq = (0.5 - arc) * (ph.pState === "hop_skip" ? 0.14 : 0.09);
+                extraBob = Math.max(extraBob, arc * (isSkip ? 10.5 : 5.5));
+                tgtRot += Math.sin(ph.pPhase) * (isSkip ? 5.8 : 4.0);
+                const sq = (0.5 - arc) * (isSkip ? 0.07 : 0.05);
                 tgtSx += sq;
                 tgtSy -= sq;
                 ph.pStepFx += dt;
-                if (ph.pStepFx >= (ph.pState === "hop_skip" ? 0.42 : 0.72)) {
+                if (ph.pStepFx >= (isSkip ? 1.15 : 1.65)) {
                   ph.pStepFx = 0;
-                  emitFx(ph.pState === "hop_skip" ? ["✨", "⭐"] : ["✦"], 1);
+                  emitFx(isSkip ? ["✨", "⭐"] : ["✦"], 1);
                 }
               } else if (ph.pState === "look_around") {
-                const rem = ph.pStateUntil - t;
-                ph.facing = Math.floor(rem * 1.2) % 2 === 0 ? -1 : 1;
-                tgtRot += Math.sin(t * 4.2) * 3.8;
-                extraBob = Math.max(extraBob, Math.abs(Math.sin(t * 2.8)) * 2.5);
-              } else if (ph.pState === "twirl") {
-                ph.facing = Math.floor(t * 10) % 2 === 0 ? 1 : -1;
-                tgtRot += Math.sin(t * 18) * 12;
+                // Calm curiosity: turn smoothly ONCE halfway through instead of jittering!
+                const dur = Math.max(0.5, ph.pStateUntil - ph.pStateStart);
+                const prog = (t - ph.pStateStart) / dur;
+                if (prog >= 0.5 && !ph.pLookTurned) {
+                  ph.pLookTurned = true;
+                  ph.facing = -ph.facing;
+                }
+                tgtRot += Math.sin(t * 2.8) * 3.2;
+                extraBob = Math.max(extraBob, (0.5 + 0.5 * Math.sin(t * 2.4)) * 2.2);
+              } else if (ph.pState === "happy_hop") {
+                const el = t - ph.pStateStart;
+                tgtRot += Math.sin(el * 9.0) * 5.5;
               }
             } else {
               // Gentle organic idle / thinking breathing
@@ -731,18 +745,21 @@
               }
             }
 
-            // 4. Integrate 2nd-order springs
+            // 4. Integrate 2nd-order springs + smooth bob & smooth plush turn-around
+            ph.bob += (extraBob - ph.bob) * Math.min(1, dt * 16);
+            ph.visualFacing += (ph.facing - ph.visualFacing) * Math.min(1, dt * 14);
+            const vf = Math.abs(ph.visualFacing) < 0.12 ? (ph.facing >= 0 ? 0.12 : -0.12) : ph.visualFacing;
             ph.sxV += ((tgtSx - ph.sx) * 165 - ph.sxV * 14.5) * dt;
             ph.syV += ((tgtSy - ph.sy) * 165 - ph.syV * 14.5) * dt;
             ph.rotV += ((tgtRot - ph.rot) * 135 - ph.rotV * 12.5) * dt;
-            ph.sx = Math.max(0.72, Math.min(1.32, ph.sx + ph.sxV * dt));
-            ph.sy = Math.max(0.72, Math.min(1.32, ph.sy + ph.syV * dt));
-            ph.rot = Math.max(-24, Math.min(24, ph.rot + ph.rotV * dt));
+            ph.sx = Math.max(0.75, Math.min(1.28, ph.sx + ph.sxV * dt));
+            ph.sy = Math.max(0.75, Math.min(1.28, ph.sy + ph.syV * dt));
+            ph.rot = Math.max(-20, Math.min(20, ph.rot + ph.rotV * dt));
 
             if (spriteWrapRef.current) {
-              const liftY = -(ph.jumpY + extraBob);
+              const liftY = -(ph.jumpY + ph.bob);
               spriteWrapRef.current.style.transform =
-                `translate3d(0, ${liftY.toFixed(1)}px, 0) scaleX(${(ph.facing * ph.sx).toFixed(4)}) scaleY(${ph.sy.toFixed(4)}) rotate(${ph.rot.toFixed(2)}deg)`;
+                `translate3d(0, ${liftY.toFixed(1)}px, 0) scaleX(${(vf * ph.sx).toFixed(4)}) scaleY(${ph.sy.toFixed(4)}) rotate(${ph.rot.toFixed(2)}deg)`;
             }
             rafId = requestAnimationFrame(step);
           };
@@ -913,12 +930,24 @@
             } else {
               const maxOff = Math.max(0, composerRect.width - size - 8);
               const nextOff = Math.max(4, Math.min(maxOff, dragRef.current.origCompOff + dx));
+              composerOffRef.current = nextOff;
+              const xPx = Math.max(8, Math.min(window.innerWidth - size - 8, composerRect.left + nextOff));
+              const yPx = Math.max(44, composerRect.top - size + 10);
+              renderXYRef.current = { x: xPx, y: yPx };
+              if (containerRef.current) {
+                containerRef.current.style.transform = `translate3d(${xPx.toFixed(2)}px, ${yPx.toFixed(2)}px, 0)`;
+              }
               setComposerOffsetX(nextOff);
               return;
             }
           }
           const nx = Math.max(8, Math.min(window.innerWidth - size - 8, dragRef.current.origX + dx));
           const ny = Math.max(40, Math.min(window.innerHeight - size - 8, dragRef.current.origY + dy));
+          posRef.current = { x: nx, y: ny };
+          renderXYRef.current = { x: nx, y: ny };
+          if (containerRef.current) {
+            containerRef.current.style.transform = `translate3d(${nx.toFixed(2)}px, ${ny.toFixed(2)}px, 0)`;
+          }
           setPos({ x: nx, y: ny });
         };
 
@@ -932,9 +961,9 @@
           if (wasMoved) {
             try {
               if (dockMode === "composer" && composerRect) {
-                localStorage.setItem(COMP_OFF_KEY, String(Math.round(composerOffsetX)));
+                localStorage.setItem(COMP_OFF_KEY, String(Math.round(composerOffRef.current)));
               } else {
-                localStorage.setItem(POS_KEY, JSON.stringify(pos));
+                localStorage.setItem(POS_KEY, JSON.stringify({ x: Math.round(posRef.current.x), y: Math.round(posRef.current.y) }));
               }
             } catch (_) {}
           }
@@ -992,13 +1021,23 @@
             const next = !prev;
             const ph = physRef.current;
             if (next) {
+              const nowS = performance.now() / 1000;
+              // Seed patrol refs cleanly from current live position before starting
+              if (dockModeRef.current === "composer" && composerRectRef.current) {
+                const maxOff = Math.max(12, composerRectRef.current.width - (sizeRef.current || 136) - 12);
+                ph.pDir = composerOffRef.current > maxOff * 0.65 ? -1 : 1;
+              } else {
+                ph.pDir = posRef.current.x > (window.innerWidth - (sizeRef.current || 136)) * 0.65 ? -1 : 1;
+              }
               ph.pState = "walk";
-              ph.pStateUntil = performance.now() / 1000 + 2.8 + Math.random() * 2.0;
+              ph.pStateStart = nowS;
+              ph.pStateUntil = nowS + 3.0 + Math.random() * 2.0;
               ph.pPhase = 0;
-              ph.jumpVy = 175;
-              emitFx(["✨", "⭐"], 4);
-              flashPose("cheer", 1200);
-              flashBubble("🚶 巡游模式开启！看我蹦蹦跳跳巡逻工作台 ✨", 3000);
+              ph.pStepFx = 0;
+              ph.jumpVy = 135;
+              emitFx(["✨", "⭐"], 3);
+              flashPose("cheer", 1000);
+              flashBubble("🚶 巡游模式开启！看我悠闲散步巡逻工作台 ✨", 3000);
             } else {
               ph.facing = 1;
               // Persist final patrol position cleanly once patrol stops!

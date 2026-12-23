@@ -1,6 +1,6 @@
 {
   "name": "dsh-starlight-gemini-pet",
-  "version": "5.5.0",
+  "version": "5.5.1",
   "description": "星芒异瞳狐耳 Gemini 娘 AI 电子宠物 v5.5（Antigravity + DeepSeek Harness 双平台原生支持）：768×768 超清零白边原版 + 无闪烁 6× 预放大高清体素双画风；全端 60fps GPU 合成/预缩放 GDI+ 丝滑零掉帧巡游；字段级时间戳同步彻底杜绝体素切回原版与拖拽弹回原位。",
   "license": "MIT",
   "type": "module",

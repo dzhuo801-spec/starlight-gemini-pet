@@ -1427,7 +1427,9 @@ class FloatingGeminiPet:
         self.rot_v = 0.0
         self.jump_y = 0.0
         self.jump_vy = 0.0
-        self.facing = 1.0          # +1 right, -1 left (real horizontal flip!)
+        self.current_bob = 0.0     # Smoothed vertical bob shared by ALL render calls (zero 1-frame drop/twitch!)
+        self.facing = 1.0          # +1 right, -1 left (target facing)
+        self.visual_facing = 1.0   # Smoothly interpolated facing for plush turn-around!
         self.anim_mode = ""        # "" | "pat" | "tail" | "poke" | "eat" | "sing" | "magic" | "rps"
         self.anim_until = 0.0
         self.anim_start = 0.0
@@ -1437,10 +1439,13 @@ class FloatingGeminiPet:
         self.patrol_mode = False
         self.patrol_offset = 0.0
         self.patrol_dir = 1.0
-        self.patrol_state = "walk"  # "walk" | "hop_skip" | "look_around" | "twirl"
+        self.patrol_state = "walk"  # "walk" | "hop_skip" | "look_around" | "happy_hop"
+        self.patrol_state_start = 0.0
         self.patrol_state_until = 0.0
+        self.patrol_look_turned = False
         self.patrol_phase = 0.0
         self.patrol_step_fx = 0.0
+        self.last_reanchor_check = 0.0
         self.magic_cooldown_until = 0.0
         self.win_x = 100
         self.win_y = 100
@@ -1583,6 +1588,9 @@ class FloatingGeminiPet:
         w, h = self.win_width(), self.win_height()
         cx = w / 2.0
         sy = self.sprite_bottom_y()
+        vf = self.visual_facing
+        if abs(vf) < 0.12:
+            vf = 0.12 if self.facing >= 0 else -0.12
         self.gdip.render(
             hwnd=hwnd,
             win_x=self.win_x,
@@ -1594,11 +1602,11 @@ class FloatingGeminiPet:
             size=float(self.size),
             cx=cx,
             sy=sy,
-            jump_y=self.jump_y,
+            jump_y=self.jump_y + self.current_bob,
             rot_deg=self.rot_deg,
             scale_x=self.scale_x,
             scale_y=self.scale_y,
-            facing=self.facing,
+            facing=vf,
             is_pixel=(self.sprite_style == "pixel"),
             is_sleep=(self.pose == "sleep"),
             bubble_text=self.bubble_text,
@@ -1750,6 +1758,14 @@ class FloatingGeminiPet:
         nx = max(vx, min(vx + vw - w, nx))
         ny = max(vy, min(vy + vh - h, ny))
         self.cached_bounds = (vx, vy, vw, vh)
+        if self.patrol_mode and not self.sleeping and not force:
+            # During active patrol, only absorb real Antigravity window moves (>= 4px) and NEVER yank win_x back!
+            if abs(nx - self.base_x) >= 4:
+                self.base_x = nx
+            if abs(ny - self.base_y) >= 4:
+                self.base_y = ny
+                self.win_y = ny
+            return
         self.base_x, self.base_y = nx, ny
         eff_x = max(vx, min(vx + vw - w, int(round(nx + self.patrol_offset)))) if (self.patrol_mode and not self.sleeping) else nx
         if force or abs(eff_x - self.win_x) >= 2 or abs(ny - self.win_y) >= 2:
@@ -2201,12 +2217,21 @@ class FloatingGeminiPet:
             self.say("巡游散步结束，乖乖站回原地 ✨", 2600)
         else:
             self.sleeping = False
+            now = time.time()
+            # Choose unobstructed initial walk direction (e.g. walk LEFT immediately if docked at corner_br!)
+            vx, _vy, vw, _vh = self.cached_bounds
+            right_room = (vx + vw - self.win_width() - 16) - self.base_x
+            left_room = self.base_x - (vx + 16)
+            self.patrol_dir = -1.0 if right_room < 60 and left_room > right_room else 1.0
             self.patrol_state = "walk"
-            self.patrol_state_until = time.time() + random.uniform(3.2, 5.4)
+            self.patrol_state_start = now
+            self.patrol_state_until = now + random.uniform(3.2, 5.4)
+            self.patrol_look_turned = False
             self.patrol_phase = 0.0
-            self.jump_vy = 155.0
-            self.spawn_particles(["✨", "★"], count=5, rgb=0x7C3AED)
-            self.say("开启自由巡游模式！看我蹦蹦跳跳巡逻工作台 🚶✨", 3000)
+            self.patrol_step_fx = 0.0
+            self.jump_vy = 135.0
+            self.spawn_particles(["✨", "★"], count=4, rgb=0x7C3AED)
+            self.say("开启自由巡游模式！看我悠闲散步巡逻工作台 🚶✨", 3000)
 
     def open_quick_chat(self):
         """Launch native Edge --app Chromium quick-chat window strictly inside the visible monitor work area!"""
@@ -2396,7 +2421,10 @@ class FloatingGeminiPet:
         self.last_frame_ts = perf_now
 
         if self.pose_until > 0 and now >= self.pose_until:
-            self.set_pose("sleep" if self.sleeping else ("poke" if self.sulking else ("cheer" if self.active_job else "idle")), 0)
+            self.pose = "sleep" if self.sleeping else ("poke" if self.sulking else ("cheer" if self.active_job else "idle"))
+            self.pose_until = 0.0
+            if not self.use_gdip:
+                self.canvas.itemconfig(self.img_item, image=self.sprites[self.pose])
 
         # 1. Gravity & bouncy landing on jump_y
         if self.jump_y > 0.0 or self.jump_vy != 0.0:
@@ -2463,13 +2491,15 @@ class FloatingGeminiPet:
             if not self.patrol_mode:
                 self.facing = 1.0
 
-        # 3. Rich Autonomous Patrol State Machine (NO MORE ROBOTIC SLIDING!)
+        # 3. Calm, Smooth Autonomous Patrol State Machine (ZERO wall-slam, ZERO manic flipping!)
         if self.patrol_mode and not self.sleeping and not self.dragging:
             if now >= self.patrol_state_until:
                 roll = random.random()
-                if self.patrol_state in ("walk", "hop_skip") and roll < 0.40:
+                self.patrol_state_start = now
+                self.patrol_look_turned = False
+                if self.patrol_state in ("walk", "hop_skip") and roll < 0.36:
                     self.patrol_state = "look_around"
-                    self.patrol_state_until = now + random.uniform(2.2, 3.8)
+                    self.patrol_state_until = now + random.uniform(2.4, 3.8)
                     if random.random() < 0.45 and not self.bubble_text:
                         self.say(random.choice([
                             "巡逻中~ 工作台星光一切正常 ✨",
@@ -2477,80 +2507,69 @@ class FloatingGeminiPet:
                             "主人加油写代码，我替你四处放哨 🦊",
                             "甩甩蓬松大尾巴，巡游真开心 ♡",
                         ]), 2600)
-                elif roll < 0.56:
-                    self.patrol_state = "twirl"
+                elif roll < 0.44:
+                    # Single cute celebratory hop (NO rapid 9Hz flipping!)
+                    self.patrol_state = "happy_hop"
                     self.patrol_state_until = now + 0.95
-                    self.jump_vy = 175.0
-                    self.set_pose("cheer", 0.95)
+                    self.jump_vy = 145.0
+                    self.pose = "cheer"
+                    self.pose_until = now + 0.95
                     self.spawn_particles(["✨", "★", "♡"], count=4, rgb=0x8B5CF6)
-                elif roll < 0.78:
+                elif roll < 0.60:
                     self.patrol_state = "hop_skip"
-                    self.patrol_state_until = now + random.uniform(1.6, 2.8)
-                    if random.random() < 0.35:
+                    self.patrol_state_until = now + random.uniform(1.8, 3.0)
+                    if random.random() < 0.30:
                         self.patrol_dir *= -1.0
-                    self.set_pose("cheer", 1.8)
+                    self.pose = "cheer"
+                    self.pose_until = now + 1.8
                 else:
                     self.patrol_state = "walk"
                     self.patrol_state_until = now + random.uniform(3.2, 5.6)
-                    if random.random() < 0.25:
+                    if random.random() < 0.22:
                         self.patrol_dir *= -1.0
 
-            if self.patrol_state == "walk":
-                speed = 76.0
+            if self.patrol_state in ("walk", "hop_skip"):
+                is_skip = (self.patrol_state == "hop_skip")
+                speed = 90.0 if is_skip else 62.0
+                vx, _vy, vw, _vh = self.cached_bounds
+                # Always patrol strictly within unobstructed visible screen bounds (NEVER run into edge wall!)
+                min_off = max(-360.0, float(vx + 16 - self.base_x))
+                max_off = min(360.0, float(vx + vw - self.win_width() - 16 - self.base_x))
+                if min_off > max_off:
+                    min_off = max_off = 0.0
                 self.patrol_offset += self.patrol_dir * speed * dt
-                if self.patrol_offset >= 220.0:
-                    self.patrol_offset = 220.0
+                if self.patrol_offset >= max_off:
+                    self.patrol_offset = max_off
                     self.patrol_dir = -1.0
-                elif self.patrol_offset <= -220.0:
-                    self.patrol_offset = -220.0
+                elif self.patrol_offset <= min_off:
+                    self.patrol_offset = min_off
                     self.patrol_dir = 1.0
                 self.facing = 1.0 if self.patrol_dir >= 0 else -1.0
-                self.patrol_phase += dt * 9.2
-                step_arc = abs(math.sin(self.patrol_phase))
-                extra_bob = max(extra_bob, step_arc * 10.5)
-                target_rot += math.sin(self.patrol_phase) * 7.5
-                target_sx *= (1.05 - step_arc * 0.10)
-                target_sy *= (0.95 + step_arc * 0.10)
+                self.patrol_phase += dt * (6.8 if is_skip else 5.2)
+                arc = abs(math.sin(self.patrol_phase))
+                extra_bob = max(extra_bob, arc * (11.0 if is_skip else 5.5))
+                target_rot += math.sin(self.patrol_phase) * (5.8 if is_skip else 4.2)
+                sq = (0.5 - arc) * (0.07 if is_skip else 0.05)
+                target_sx *= (1.0 + sq)
+                target_sy *= (1.0 - sq)
                 self.patrol_step_fx += dt
-                if self.patrol_step_fx >= 0.65:
+                if self.patrol_step_fx >= (0.95 if is_skip else 1.35):
                     self.patrol_step_fx = 0.0
-                    self.spawn_particles(["✦", "·"], count=1, rgb=0x8B5CF6, spread_x=16, spread_y=6, base_y_ratio=0.06)
-                vx, _vy, vw, _vh = self.cached_bounds
-                self.win_x = max(vx, min(vx + vw - self.win_width(), int(round(self.base_x + self.patrol_offset))))
-                if not self.use_gdip:
-                    self.apply_geometry()
-            elif self.patrol_state == "hop_skip":
-                speed = 118.0
-                self.patrol_offset += self.patrol_dir * speed * dt
-                if self.patrol_offset >= 220.0:
-                    self.patrol_offset = 220.0
-                    self.patrol_dir = -1.0
-                elif self.patrol_offset <= -220.0:
-                    self.patrol_offset = -220.0
-                    self.patrol_dir = 1.0
-                self.facing = 1.0 if self.patrol_dir >= 0 else -1.0
-                self.patrol_phase += dt * 13.5
-                hop = abs(math.sin(self.patrol_phase))
-                extra_bob = max(extra_bob, hop * 18.0)
-                target_rot += math.sin(self.patrol_phase) * 10.5
-                target_sx *= (1.08 - hop * 0.15)
-                target_sy *= (0.92 + hop * 0.16)
-                self.patrol_step_fx += dt
-                if self.patrol_step_fx >= 0.42:
-                    self.patrol_step_fx = 0.0
-                    self.spawn_particles(["✨", "★"], count=1, rgb=0xD97706, spread_x=18, spread_y=8, base_y_ratio=0.10)
-                vx, _vy, vw, _vh = self.cached_bounds
+                    self.spawn_particles(["✨", "★"] if is_skip else ["✦", "·"], count=1, rgb=(0xD97706 if is_skip else 0x8B5CF6), spread_x=16, spread_y=6, base_y_ratio=0.08)
                 self.win_x = max(vx, min(vx + vw - self.win_width(), int(round(self.base_x + self.patrol_offset))))
                 if not self.use_gdip:
                     self.apply_geometry()
             elif self.patrol_state == "look_around":
-                rem = self.patrol_state_until - now
-                self.facing = -1.0 if (int(rem * 1.1) % 2 == 0) else 1.0
-                target_rot += math.sin(now * 4.0) * 3.5
-                extra_bob = max(extra_bob, abs(math.sin(now * 2.8)) * 2.5)
-            elif self.patrol_state == "twirl":
-                self.facing = -1.0 if (int(now * 9.0) % 2 == 0) else 1.0
-                target_rot += math.sin(now * 16.0) * 12.0
+                # Smooth single head-turn halfway through curious pause
+                dur = max(0.5, self.patrol_state_until - self.patrol_state_start)
+                if (now - self.patrol_state_start) / dur >= 0.5 and not self.patrol_look_turned:
+                    self.patrol_look_turned = True
+                    self.facing = -self.facing
+                target_rot += math.sin(now * 2.8) * 3.2
+                extra_bob = max(extra_bob, (0.5 + 0.5 * math.sin(now * 2.4)) * 2.2)
+            elif self.patrol_state == "happy_hop":
+                el = now - self.patrol_state_start
+                target_rot += math.sin(el * 9.0) * 5.5
         else:
             # Gentle living breathing + subtle sway when idle
             breath = math.sin(now * (1.7 if self.sleeping else 2.8))
@@ -2560,14 +2579,16 @@ class FloatingGeminiPet:
                 target_rot += math.sin(now * (1.1 if self.sleeping else 1.9)) * (1.2 if self.sleeping else 2.0)
                 extra_bob = max(extra_bob, (0.5 + 0.5 * breath) * (2.0 if self.sleeping else 3.2))
 
-        # Integrate 2nd-order springs (stiff=150, damp=14 -> juicy elastic overshoot!)
+        # Smoothly blend bob & facing + integrate 2nd-order springs
+        self.current_bob += (extra_bob - self.current_bob) * min(1.0, dt * 16.0)
+        self.visual_facing += (self.facing - self.visual_facing) * min(1.0, dt * 14.0)
         stiff, damp = 150.0, 14.0
         self.sx_v += ((target_sx - self.scale_x) * stiff - self.sx_v * damp) * dt
         self.sy_v += ((target_sy - self.scale_y) * stiff - self.sy_v * damp) * dt
         self.rot_v += ((target_rot - self.rot_deg) * 120.0 - self.rot_v * 12.0) * dt
-        self.scale_x = max(0.72, min(1.30, self.scale_x + self.sx_v * dt))
-        self.scale_y = max(0.72, min(1.30, self.scale_y + self.sy_v * dt))
-        self.rot_deg = max(-24.0, min(24.0, self.rot_deg + self.rot_v * dt))
+        self.scale_x = max(0.75, min(1.28, self.scale_x + self.sx_v * dt))
+        self.scale_y = max(0.75, min(1.28, self.scale_y + self.sy_v * dt))
+        self.rot_deg = max(-20.0, min(20.0, self.rot_deg + self.rot_v * dt))
 
         # Update floating particles
         if self.particles:
@@ -2583,22 +2604,22 @@ class FloatingGeminiPet:
             self.particles = alive_p
 
         if self.use_gdip:
-            saved_jump = self.jump_y
-            self.jump_y = saved_jump + extra_bob
             self.render_gdip_frame()
-            self.jump_y = saved_jump
         else:
             cx = self.win_width() // 2
-            cy = self.sprite_bottom_y() - (self.jump_y + extra_bob)
+            cy = self.sprite_bottom_y() - (self.jump_y + self.current_bob)
             self.canvas.coords(self.img_item, cx, cy)
             self.canvas.coords(self.outfit_item, cx, cy)
 
-        # 300ms live disk sync + Antigravity window tracking (NEVER slows down 60fps patrol frames!)
+        # Live disk sync every 300ms; Win32 EnumWindows anchor check throttled to 800ms during patrol so 60fps never hitches!
         if now - self.last_sync_check >= 0.30:
             self.last_sync_check = now
             self.sync_from_disk()
             if not self.dragging:
-                self.reposition_for_anchor(force=False)
+                reanchor_interval = 0.80 if (self.patrol_mode and not self.sleeping) else 0.30
+                if now - self.last_reanchor_check >= reanchor_interval:
+                    self.last_reanchor_check = now
+                    self.reposition_for_anchor(force=False)
 
         # 1s job timer, proactive speech & sulking check
         if now - self.last_sec_tick >= 1.0:

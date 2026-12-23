@@ -2,6 +2,21 @@
 
 All notable changes to **Starlight Gemini Pet** are documented in this file.
 
+## [5.5.1] - 2026-12-23
+
+### Fixed (Antigravity + DeepSeek Harness 双端巡游模式彻底修复)
+- **🔧 彻底修复 DSH 巡游模式「抽搐、移动弹回原位、移动弹回原位」**：
+  - 根因定位：DSH 伴生挂件在巡游期间，每次 `1.2s` 轮询 `setData` 或粒子/气泡/悬停触发 React 重渲染时，渲染体把 `composerOffRef.current = composerOffsetX` / `posRef.current = pos` 重新覆盖回了巡游前的旧坐标，导致每隔半秒到一秒就被弹回起点！
+  - 修复：巡游期间严格保护实时坐标 Ref 不被旧 React state 覆盖，同时拖拽松手持久化直接读取最新 Ref 坐标，巡游移动全程丝滑连续、绝不回弹。
+- **🎬 彻底消除双端巡游「狂跳发癫 / 抽搐」**：
+  - 移除原先每秒 9–10 次瞬间左右镜像闪烁的 `twirl` 状态（`Math.floor(t * 10) % 2` + `sin(t * 18) * 12°`），改为柔和自然的单次开心小跳（`happy_hop`）；
+  - 将 `walk` 与 `hop_skip` 步频下调为舒适治愈的 Q 版步态（`5.2` / `6.8 rad/s`，柔和起伏 `5.5px` / `10.5px`，自然摆角 `±4°` / `±5.8°`），并加入平滑转身插值（`visualFacing`）与平滑高度过渡（`current_bob` / `bob`）；
+  - `look_around` 改为停步后自然转头一次，不再高频左右抖动。
+- **🪟 修复 Antigravity 桌面悬浮宠巡游时的边缘撞墙与微抽搐**：
+  - 统一 `self.current_bob` 到 `render_gdip_frame()` 中，彻底消除冒泡/换表情瞬间少算起伏高度导致的 1 帧下坠闪烁；
+  - 巡游范围按当前显示器实际可视边界 `[min_off, max_off]` 动态计算，靠右侧停靠时开局直接向左巡逻，不再对着屏幕右边界撞墙卡住；
+  - 巡游期间 `reposition_for_anchor` 仅吸收 Antigravity 窗口真实大位移（`>=4px`）且节流至 800ms，绝不中途抢夺或拉扯 `win_x`。
+
 ## [5.5.0] - 2026-12-23
 
 ### Fixed & Improved (Antigravity + DeepSeek Harness 双端同步)
