@@ -67,6 +67,7 @@ function defaultState() {
     coins: 120,
     muted: false,
     pomoMins: 25,
+    spriteStyle: "original",
     outfit: "classic",
     unlockedOutfits: ["classic"],
     unlockedToys: ["yarn", "wand"],
@@ -122,6 +123,7 @@ function normalizeState(raw) {
     ...raw,
     displayMode: "full",
     schemaVersion: 3,
+    spriteStyle: raw.spriteStyle === "pixel" ? "pixel" : "original",
     unlockedOutfits: Array.from(new Set(["classic", ...(Array.isArray(raw.unlockedOutfits) ? raw.unlockedOutfits : (Array.isArray(raw.triedOutfits) ? raw.triedOutfits : []))])),
     unlockedToys: Array.from(new Set(["yarn", "wand", ...(Array.isArray(raw.unlockedToys) ? raw.unlockedToys : [])])),
     inventory: { ...def.inventory, ...(raw.inventory || {}) },
@@ -146,7 +148,7 @@ function totalProgressScore(s) {
   return (s.level || 1) * 1000 + (s.xp || 0) + (st.pats || 0) + (st.pokes || 0) + (st.feeds || 0) + (st.jobsDone || 0);
 }
 
-function writeState(incoming, forceReset = false) {
+function writeState(incoming, forceReset = false, allowDisableFloating = false) {
   ensureDataDir();
   const prev = readState();
   const next = normalizeState(incoming);
@@ -158,6 +160,11 @@ function writeState(incoming, forceReset = false) {
     const looksLikeFreshDefault = next.level === 1 && (next.stats.pats + next.stats.pokes + next.stats.feeds + next.stats.jobsDone) === 0;
     if (prevScore > 1050 && looksLikeFreshDefault && nextScore < prevScore) {
       return prev;
+    }
+    // CRITICAL anti-disappearance guard: switching conversations can mount/flush an older inline card
+    // with stale floating.enabled=false. Never allow routine saveState() to kill an active floating pet!
+    if (!allowDisableFloating && prev.floating?.enabled === true && next.floating?.enabled === false) {
+      next.floating.enabled = true;
     }
     // Always preserve monotonic unlocks & max stats
     next.unlockedOutfits = Array.from(new Set([...prev.unlockedOutfits, ...next.unlockedOutfits]));
@@ -196,7 +203,7 @@ function controlFloatingDesktopPet(opts = {}) {
   if (typeof opts.composerOffsetX === "number") nextFl.composerOffsetX = opts.composerOffsetX;
   if (typeof opts.composerOffsetY === "number") nextFl.composerOffsetY = opts.composerOffsetY;
 
-  const saved = writeState({ ...cur, floating: nextFl }, false);
+  const saved = writeState({ ...cur, floating: nextFl }, false, true);
 
   if (nextFl.enabled === false) {
     return { ok: true, enabled: false, anchor: nextFl.anchor, state: saved, message: "已隐藏透明悬浮挂件（图4工作区/对话内嵌版仍随时可用）。" };

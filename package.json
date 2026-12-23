@@ -1,7 +1,7 @@
 {
   "name": "dsh-starlight-gemini-pet",
-  "version": "5.1.0",
-  "description": "星芒异瞳狐耳 Gemini 娘 AI 电子宠物（同时支持 Antigravity MCP App 与 DeepSeek Harness 原生插件）：桌面伴生挂件、实时响应 DSH 任务状态、完整商店/换装/打工/多环境变量 API 聊天与观测台，跨工具共享全局存档。",
+  "version": "5.2.0",
+  "description": "星芒异瞳狐耳 Gemini 娘 AI 电子宠物 v5.2（Antigravity + DeepSeek Harness 双平台原生支持）：2K 高清原版与 16-bit 像素体素风一键切换；支持 DSH `/gemini-pet` 对话内嵌互动卡片、贴合对话框上方伴生挂件、实时响应 Agent 状态、商店换装打工与多环境变量 API 聊天。",
   "license": "MIT",
   "type": "module",
   "author": "dzhuo801-spec",

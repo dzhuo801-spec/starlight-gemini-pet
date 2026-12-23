@@ -38,7 +38,9 @@ if sys.platform == "win32":
 
 PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SPRITE_DIR = os.path.join(PLUGIN_ROOT, "assets", "sprites")
+SPRITE_PIXEL_DIR = os.path.join(PLUGIN_ROOT, "assets", "sprites_pixel")
 OUTFIT_DIR = os.path.join(PLUGIN_ROOT, "assets", "outfits")
+OUTFIT_PIXEL_DIR = os.path.join(PLUGIN_ROOT, "assets", "outfits_pixel")
 GLOBAL_DIR = os.path.join(os.path.expanduser("~"), ".gemini", "config", "starlight-gemini-pet-data")
 STATE_FILE = os.path.join(GLOBAL_DIR, "pet_state.json")
 API_CONFIG_FILE = os.path.join(GLOBAL_DIR, "api_config.json")
@@ -228,7 +230,7 @@ def load_telemetry_summary():
     }
 
 TRANS_COLOR = "#010203"
-SIZES = [100, 125, 150, 175, 200, 230, 260, 300]
+SIZES = [100, 125, 150, 175, 200, 230, 260, 300, 360, 420]
 TITLES = [
     "初遇星光", "软萌狐耳", "星糖搭档", "代码小棉袄", "傲娇粘人精",
     "灵感捕手", "深夜伴读官", "星河密友", "异瞳双星", "永恒星海契约",
@@ -278,6 +280,7 @@ def default_state():
     return {
         "schemaVersion": 3,
         "hunger": 82, "mood": 86, "energy": 92, "level": 1, "xp": 10, "coins": 120,
+        "spriteStyle": "original",
         "outfit": "classic", "unlockedOutfits": ["classic"], "unlockedToys": ["yarn", "wand"],
         "inventory": {"candy": 2, "fish": 1, "daifuku": 0, "boba": 0, "cake": 0, "sushi": 0, "sundae": 0, "coffee": 0},
         "lastDailyClaim": "",
@@ -670,8 +673,67 @@ def get_root_hwnd(tk_root):
     return root_h or hwnd
 
 
+def get_virtual_screen_bounds(tk_root):
+    """Return (vx, vy, vw, vh) covering all monitors on Windows so multi-monitor/HiDPI never clips the pet off-screen."""
+    if sys.platform == "win32":
+        try:
+            u = ctypes.windll.user32
+            vx = u.GetSystemMetrics(76)  # SM_XVIRTUALSCREEN
+            vy = u.GetSystemMetrics(77)  # SM_YVIRTUALSCREEN
+            vw = u.GetSystemMetrics(78)  # SM_CXVIRTUALSCREEN
+            vh = u.GetSystemMetrics(79)  # SM_CYVIRTUALSCREEN
+            if vw > 200 and vh > 200:
+                return (vx, vy, vw, vh)
+        except Exception:
+            pass
+    return (0, 0, tk_root.winfo_screenwidth(), tk_root.winfo_screenheight())
+
+
+def force_win32_activate(tk_root):
+    """Force true Win32 foreground + keyboard/IME input activation (critical when spawned from an overrideredirect pet!)."""
+    if sys.platform != "win32":
+        try:
+            tk_root.focus_force()
+        except Exception:
+            pass
+        return
+    try:
+        user32 = ctypes.windll.user32
+        kernel32 = ctypes.windll.kernel32
+        tk_root.update_idletasks()
+        hwnd = get_root_hwnd(tk_root)
+        if not hwnd:
+            return
+        fg = user32.GetForegroundWindow()
+        cur_tid = kernel32.GetCurrentThreadId()
+        fg_tid = user32.GetWindowThreadProcessId(fg, None) if fg else 0
+        attached = False
+        if fg_tid and fg_tid != cur_tid:
+            attached = bool(user32.AttachThreadInput(fg_tid, cur_tid, True))
+        try:
+            user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+            user32.BringWindowToTop(hwnd)
+            user32.SetForegroundWindow(hwnd)
+            user32.SetActiveWindow(hwnd)
+            user32.SetFocus(hwnd)
+        finally:
+            if attached:
+                user32.AttachThreadInput(fg_tid, cur_tid, False)
+    except Exception:
+        pass
+
+
+def get_quick_chat_pid():
+    try:
+        if os.path.exists(QUICK_CHAT_PID_FILE):
+            return int(open(QUICK_CHAT_PID_FILE, "r", encoding="utf-8").read().strip() or "0")
+    except Exception:
+        pass
+    return 0
+
+
 def pin_above_window(my_hwnd, target_hwnd, make_topmost=False):
-    """Keep floating pet cleanly layered directly above Antigravity without ever slipping behind it."""
+    """Keep floating pet cleanly layered directly above Antigravity without EVER slipping behind it."""
     if sys.platform != "win32" or not my_hwnd:
         return
     user32 = ctypes.windll.user32
@@ -679,6 +741,8 @@ def pin_above_window(my_hwnd, target_hwnd, make_topmost=False):
     SWP_NOSIZE = 0x0001
     SWP_NOACTIVATE = 0x0010
     SWP_SHOWWINDOW = 0x0040
+    GWL_EXSTYLE = -20
+    WS_EX_TOPMOST = 0x00000008
     flags = SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW
     HWND_TOPMOST = wt.HWND(-1)
     HWND_NOTOPMOST = wt.HWND(-2)
@@ -688,15 +752,22 @@ def pin_above_window(my_hwnd, target_hwnd, make_topmost=False):
         user32.SetWindowPos(my_hwnd, HWND_TOPMOST, 0, 0, 0, 0, flags)
         return
 
-    # Remove topmost first, then place directly above target_hwnd in Z-order!
+    # Remove topmost first, then find the nearest NON-TOPMOST sibling above target_hwnd!
+    # Skipping WS_EX_TOPMOST siblings prevents SetWindowPos from failing and sinking us behind Antigravity.
     user32.SetWindowPos(my_hwnd, HWND_NOTOPMOST, 0, 0, 0, 0, flags)
     if target_hwnd:
         GW_HWNDPREV = 3
         prev_hwnd = user32.GetWindow(target_hwnd, GW_HWNDPREV)
-        # Walk up past our own hwnd if we are already immediately above target_hwnd
-        if prev_hwnd == my_hwnd:
-            return
-        insert_after = wt.HWND(prev_hwnd) if prev_hwnd else HWND_TOP
+        steps = 0
+        while prev_hwnd and steps < 64:
+            if prev_hwnd == my_hwnd:
+                return
+            ex = user32.GetWindowLongW(prev_hwnd, GWL_EXSTYLE)
+            if not (ex & WS_EX_TOPMOST):
+                break
+            prev_hwnd = user32.GetWindow(prev_hwnd, GW_HWNDPREV)
+            steps += 1
+        insert_after = wt.HWND(prev_hwnd) if (prev_hwnd and steps < 64) else HWND_TOP
         user32.SetWindowPos(my_hwnd, insert_after, 0, 0, 0, 0, flags)
 
 
@@ -715,6 +786,9 @@ def is_hwnd_antigravity_or_self(hwnd, my_hwnd):
         return False
     if pid.value == os.getpid():
         return True
+    qc_pid = get_quick_chat_pid()
+    if qc_pid and pid.value == qc_pid:
+        return True
     h = kernel32.OpenProcess(0x1000, False, pid.value)
     if not h:
         return False
@@ -722,17 +796,22 @@ def is_hwnd_antigravity_or_self(hwnd, my_hwnd):
     sz = wt.DWORD(512)
     ok = kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(sz))
     kernel32.CloseHandle(h)
-    return bool(ok and os.path.basename(buf.value).lower() in ("antigravity.exe", "textinputhost.exe"))
+    return bool(ok and os.path.basename(buf.value).lower() in (
+        "antigravity.exe", "textinputhost.exe", "ctfmon.exe", "deepseek-harness.exe", "dsh.exe"
+    ))
 
 
 def find_antigravity_window():
-    """Return (hwnd, (left, top, right, bottom), dpi_scale, is_iconic, fg_hwnd) for Antigravity.exe."""
+    """Return (hwnd, (left, top, right, bottom), dpi_scale, is_iconic, fg_hwnd) for the real main Antigravity.exe window."""
     if sys.platform != "win32":
         return None
     user32 = ctypes.windll.user32
     kernel32 = ctypes.windll.kernel32
     dwmapi = ctypes.windll.dwmapi
     fg_hwnd = user32.GetForegroundWindow()
+    GWL_EXSTYLE = -20
+    WS_EX_TOOLWINDOW = 0x00000080
+    DWMWA_CLOAKED = 14
     candidates = []
 
     WNDENUMPROC = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
@@ -740,6 +819,15 @@ def find_antigravity_window():
     def _cb(hwnd, _lp):
         if not user32.IsWindowVisible(hwnd):
             return True
+        ex = user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+        if ex & WS_EX_TOOLWINDOW:
+            return True
+        cloaked = wt.DWORD(0)
+        try:
+            if dwmapi.DwmGetWindowAttribute(hwnd, DWMWA_CLOAKED, ctypes.byref(cloaked), ctypes.sizeof(cloaked)) == 0 and cloaked.value:
+                return True
+        except Exception:
+            pass
         pid = wt.DWORD()
         user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
         if not pid.value:
@@ -752,26 +840,27 @@ def find_antigravity_window():
         ok = kernel32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(sz))
         kernel32.CloseHandle(h)
         if ok and os.path.basename(buf.value).lower() == "antigravity.exe":
+            iconic = bool(user32.IsIconic(hwnd))
             r = wt.RECT()
             if dwmapi.DwmGetWindowAttribute(hwnd, 9, ctypes.byref(r), ctypes.sizeof(r)) != 0:
                 user32.GetWindowRect(hwnd, ctypes.byref(r))
             w = r.right - r.left
             h_px = r.bottom - r.top
-            if w >= 400 and h_px >= 300:
-                iconic = bool(user32.IsIconic(hwnd))
+            if (w >= 480 and h_px >= 340) or iconic:
                 try:
                     dpi = user32.GetDpiForWindow(hwnd) or 96
                 except Exception:
                     dpi = 96
                 is_fg = (hwnd == fg_hwnd)
-                candidates.append((1 if is_fg else 0, w * h_px, hwnd, (r.left, r.top, r.right, r.bottom), dpi / 96.0, iconic))
+                # Strongly prefer non-iconic real main windows over transient/minimized helpers
+                candidates.append((0 if iconic else 1, 1 if is_fg else 0, w * h_px, hwnd, (r.left, r.top, r.right, r.bottom), dpi / 96.0, iconic))
         return True
 
     user32.EnumWindows(WNDENUMPROC(_cb), 0)
     if not candidates:
         return None
-    candidates.sort(key=lambda x: (x[0], x[1]), reverse=True)
-    _, _, hwnd, rect, scale, iconic = candidates[0]
+    candidates.sort(key=lambda x: (x[0], x[1], x[2]), reverse=True)
+    _, _, _, hwnd, rect, scale, iconic = candidates[0]
     return (hwnd, rect, scale, iconic, fg_hwnd)
 
 
@@ -811,8 +900,11 @@ class FloatingGeminiPet:
         self.size = self._snap_size(fl.get("size", 175))
         self.alpha = max(0.45, min(1.0, float(fl.get("alpha", 1.0))))
         self.follow_ag = bool(fl.get("followAntigravity", True))
+        self.sprite_style = "pixel" if self.st.get("spriteStyle") == "pixel" else "original"
         self.outfit = self.st.get("outfit", "classic")
         self.root.wm_attributes("-alpha", self.alpha)
+        self.last_ag_active_ts = time.time()
+        self.quick_chat_grace_until = 0.0
 
         self.pose = "idle"
         self.pose_until = 0.0
@@ -889,17 +981,36 @@ class FloatingGeminiPet:
         return min(SIZES, key=lambda s: abs(s - v))
 
     def load_assets(self, size):
+        s_dir = SPRITE_PIXEL_DIR if self.sprite_style == "pixel" else SPRITE_DIR
+        o_dir = OUTFIT_PIXEL_DIR if self.sprite_style == "pixel" else OUTFIT_DIR
         self.sprites.clear()
         for name in ["idle", "pat", "poke", "eat", "sleep", "cheer"]:
-            p = os.path.join(SPRITE_DIR, f"{name}_{size}.png")
+            p = os.path.join(s_dir, f"{name}_{size}.png")
             if not os.path.exists(p):
-                p = os.path.join(SPRITE_DIR, f"{name}_200.png")
+                p = os.path.join(s_dir, f"{name}_200.png")
+            if not os.path.exists(p):
+                p = os.path.join(SPRITE_DIR, f"{name}_{size}.png")
             self.sprites[name] = tk.PhotoImage(file=p)
         self.outfit_imgs.clear()
         for oid in ["berry", "crown", "witch", "headphones", "foxmask", "halo", "goggles"]:
-            p = os.path.join(OUTFIT_DIR, f"{oid}_{size}.png")
+            p = os.path.join(o_dir, f"{oid}_{size}.png")
+            if not os.path.exists(p):
+                p = os.path.join(OUTFIT_DIR, f"{oid}_{size}.png")
             if os.path.exists(p):
                 self.outfit_imgs[oid] = tk.PhotoImage(file=p)
+
+    def set_sprite_style(self, style, persist=True):
+        st_val = "pixel" if style == "pixel" else "original"
+        if st_val == self.sprite_style:
+            return
+        self.sprite_style = st_val
+        self.load_assets(self.size)
+        self.canvas.itemconfig(self.img_item, image=self.sprites.get(self.pose, self.sprites["idle"]))
+        self.refresh_outfit_visual()
+        if persist:
+            self.st = save_global_state(lambda s: s.__setitem__("spriteStyle", st_val))
+            self.last_mtime = os.path.getmtime(STATE_FILE)
+        self.say("已切换为【👾 像素体素风】✨" if st_val == "pixel" else "已切换为【✨ 2K 高清原版】✨", 2800)
 
     def refresh_outfit_visual(self):
         oid = self.outfit
@@ -937,14 +1048,14 @@ class FloatingGeminiPet:
         if self.dragging:
             return
         fl = self.st.get("floating", DEFAULT_FLOATING)
-        sw = self.root.winfo_screenwidth()
-        sh = self.root.winfo_screenheight()
+        vx, vy, vw, vh = get_virtual_screen_bounds(self.root)
         h = self.win_height()
+        now_t = time.time()
 
         ag = find_antigravity_window()
         self.last_ag_info = ag
 
-        # Visibility & rock-solid Z-order follow logic (NEVER slips behind Antigravity!)
+        # Visibility & rock-solid Z-order follow logic (with 1.5s focus-switch grace period so switching conversations NEVER hides her!)
         my_hwnd = get_root_hwnd(self.root)
         if self.follow_ag and ag is not None:
             ag_hwnd, ag_rect, dpi_scale, iconic, fg_hwnd = ag
@@ -956,13 +1067,23 @@ class FloatingGeminiPet:
             if self.hidden_for_focus:
                 self.root.deiconify()
                 self.hidden_for_focus = False
-            ag_active = self.menu_open or is_hwnd_antigravity_or_self(fg_hwnd, my_hwnd)
-            pin_above_window(my_hwnd, ag_hwnd, make_topmost=ag_active)
+            # While quick-chat window is open or launching, NEVER fight its Z-order!
+            qc_pid = get_quick_chat_pid()
+            qc_alive = bool(qc_pid and is_pid_alive(qc_pid))
+            fg_is_ag = self.menu_open or is_hwnd_antigravity_or_self(fg_hwnd, my_hwnd) or (now_t < self.quick_chat_grace_until)
+            if fg_is_ag or not fg_hwnd:
+                self.last_ag_active_ts = now_t
+            # Only drop topmost after >1.5s of another unrelated app holding foreground AND quick-chat isn't active
+            keep_topmost = (now_t - self.last_ag_active_ts) < 1.5
+            if not qc_alive:
+                pin_above_window(my_hwnd, ag_hwnd, make_topmost=keep_topmost)
         else:
             if self.hidden_for_focus:
                 self.root.deiconify()
                 self.hidden_for_focus = False
-            pin_above_window(my_hwnd, 0, make_topmost=True)
+            qc_pid = get_quick_chat_pid()
+            if not (qc_pid and is_pid_alive(qc_pid)):
+                pin_above_window(my_hwnd, 0, make_topmost=True)
 
         w = self.win_width()
         if self.anchor == "corner_br":
@@ -970,13 +1091,12 @@ class FloatingGeminiPet:
             oy = float(fl.get("brOffsetY", 8))
             if ag is not None:
                 _, (al, at, ar, ab), sc, _, _ = ag
-                # Align sprite's visual right edge (centered inside win_width) cleanly to Antigravity right edge
                 pad_r = (w - self.size) / 2.0
                 nx = int(ar - self.size - pad_r - ox * sc)
                 ny = int(ab - h - oy * sc)
             else:
-                nx = int(sw - w - 24)
-                ny = int(sh - h - 56)
+                nx = int(vx + vw - w - 24)
+                ny = int(vy + vh - h - 56)
         elif self.anchor == "composer_top":
             ox = float(fl.get("composerOffsetX", 96))
             oy = float(fl.get("composerOffsetY", 124))
@@ -986,19 +1106,19 @@ class FloatingGeminiPet:
                 nx = int(center_x + ox * sc - w / 2.0)
                 ny = int(ab - oy * sc - h)
             else:
-                nx = int(sw / 2 - w / 2)
-                ny = int(sh - h - 180)
+                nx = int(vx + vw / 2 - w / 2)
+                ny = int(vy + vh - h - 180)
         else:
             fx = fl.get("freeX")
             fy = fl.get("freeY")
             if fx is None or fy is None:
-                nx = int(sw - w - 28)
-                ny = int(sh - h - 56)
+                nx = int(vx + vw - w - 28)
+                ny = int(vy + vh - h - 56)
             else:
                 nx, ny = int(fx), int(fy)
 
-        nx = max(0, min(sw - w, nx))
-        ny = max(0, min(sh - h, ny))
+        nx = max(vx, min(vx + vw - w, nx))
+        ny = max(vy, min(vy + vh - h, ny))
         if force or abs(nx - self.win_x) >= 2 or abs(ny - self.win_y) >= 2:
             self.win_x, self.win_y = nx, ny
             self.apply_geometry()
@@ -1278,12 +1398,19 @@ class FloatingGeminiPet:
         self.root.destroy()
 
     def open_quick_chat(self):
-        """Launch standalone native Tk quick-chat window so Windows keyboard + Chinese IME typing works 100% cleanly!"""
+        """Launch standalone native Tk quick-chat window with Win32 foreground permission so keyboard + Chinese IME typing works 100%."""
         self.pending_prompt_until = 0.0
-        w, h = 420, 400
-        sw, sh = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
-        px = max(16, min(sw - w - 16, int(self.win_x - w + self.win_width())))
-        py = max(16, min(sh - h - 56, int(self.win_y - h + 40)))
+        self.quick_chat_grace_until = time.time() + 2.0
+        w, h = 430, 420
+        vx, vy, vw, vh = get_virtual_screen_bounds(self.root)
+        px = max(vx + 16, min(vx + vw - w - 16, int(self.win_x - w + self.win_width())))
+        py = max(vy + 16, min(vy + vh - h - 56, int(self.win_y - h + 40)))
+        if sys.platform == "win32":
+            try:
+                # Explicitly allow the child quick-chat process to take foreground keyboard focus!
+                ctypes.windll.user32.AllowSetForegroundWindow(-1)
+            except Exception:
+                pass
         try:
             exe = sys.executable
             subprocess.Popen(
@@ -1322,6 +1449,12 @@ class FloatingGeminiPet:
         m.add_command(label=f"{'● ' if self.anchor == 'composer_top' else '   '}💬 图3 · 聊天输入框正上方", command=lambda: self.set_anchor("composer_top"))
         m.add_command(label=f"{'● ' if self.anchor == 'free' else '   '}🔓 自由拖拽位置", command=lambda: self.set_anchor("free"))
         m.add_separator()
+
+        # Style submenu (2K Hi-Res Original vs Pixel/Voxel!)
+        st_m = tk.Menu(m, tearoff=0)
+        st_m.add_command(label=f"{'● ' if self.sprite_style == 'original' else '   '}✨ 2K 高清原版（细腻立绘）", command=lambda: self.set_sprite_style("original"))
+        st_m.add_command(label=f"{'● ' if self.sprite_style == 'pixel' else '   '}👾 像素体素风（16-bit 清晰点阵）", command=lambda: self.set_sprite_style("pixel"))
+        m.add_cascade(label=f"🎨 画风切换（{'像素体素' if self.sprite_style == 'pixel' else '高清原版'}）", menu=st_m)
 
         # Size submenu
         sz_m = tk.Menu(m, tearoff=0)
@@ -1406,6 +1539,9 @@ class FloatingGeminiPet:
                 if snip:
                     self.set_pose("pat", 2.8)
                     self.say(snip, 4600)
+            new_style = "pixel" if fresh.get("spriteStyle") == "pixel" else "original"
+            if new_style != self.sprite_style:
+                self.set_sprite_style(new_style, persist=False)
             new_outfit = fresh.get("outfit", "classic")
             if new_outfit != self.outfit:
                 self.outfit = new_outfit
@@ -1529,14 +1665,15 @@ def run_standalone_quick_chat(px=None, py=None):
 
     root = tk.Tk()
     root.title("🦊 Gemini 娘 · AI 快捷对话（共享上下文 & 计费）")
-    w, h = 430, 420
-    sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
-    x = max(16, min(sw - w - 16, int(px) if px is not None else sw - w - 40))
-    y = max(16, min(sh - h - 60, int(py) if py is not None else sh - h - 90))
+    w, h = 440, 440
+    vx, vy, vw, vh = get_virtual_screen_bounds(root)
+    x = max(vx + 16, min(vx + vw - w - 16, int(px) if px is not None else vx + vw - w - 40))
+    y = max(vy + 16, min(vy + vh - h - 60, int(py) if py is not None else vy + vh - h - 90))
     root.geometry(f"{w}x{h}+{x}+{y}")
     root.configure(bg="#FAF6FA")
-    topmost_var = tk.BooleanVar(value=True)
-    root.wm_attributes("-topmost", True)
+    # Default topmost OFF during initial focus handoff so Windows IME & keyboard focus NEVER get blocked; toggleable anytime!
+    topmost_var = tk.BooleanVar(value=False)
+    root.wm_attributes("-topmost", False)
 
     top_bar = tk.Frame(root, bg="#FAF6FA")
     top_bar.pack(fill="x", padx=10, pady=(8, 3))
@@ -1624,10 +1761,21 @@ def run_standalone_quick_chat(px=None, py=None):
 
     bar = tk.Frame(root, bg="#FAF6FA")
     bar.pack(fill="x", padx=10, pady=(0, 10))
-    inp = tk.Text(bar, height=2, wrap="word", bg="#FFFFFF", fg="#272142", insertbackground="#5849B8", font=("Microsoft YaHei UI", -13), relief="solid", bd=1, padx=6, pady=4)
+    inp = tk.Text(
+        bar, height=2, wrap="word", bg="#FFFFFF", fg="#272142",
+        insertbackground="#5849B8", font=("Microsoft YaHei UI", -13),
+        relief="solid", bd=1, padx=6, pady=4, takefocus=1, undo=True,
+    )
     inp.pack(side="left", fill="x", expand=True)
     btn = tk.Button(bar, text="发送", bg="#5849B8", fg="#FFFFFF", font=("Microsoft YaHei UI", -12, "bold"), relief="flat", padx=14, pady=8)
     btn.pack(side="right", padx=(6, 0))
+
+    def activate_input(_evt=None):
+        force_win32_activate(root)
+        inp.focus_force()
+
+    inp.bind("<Button-1>", lambda _e: root.after(10, activate_input))
+    root.bind("<Map>", lambda _e: root.after(30, activate_input))
 
     busy = {"v": False}
 
@@ -1671,7 +1819,9 @@ def run_standalone_quick_chat(px=None, py=None):
 
     btn.config(command=do_send)
     inp.bind("<Return>", do_send)
-    root.after(60, lambda: (root.focus_force(), inp.focus_set()))
+    inp.bind("<Control-Return>", do_send)
+    root.after(80, activate_input)
+    root.after(260, activate_input)
 
     try:
         root.mainloop()

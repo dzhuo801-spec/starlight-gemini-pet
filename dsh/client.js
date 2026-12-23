@@ -1,11 +1,19 @@
 /**
- * Starlight Gemini Pet v5.1 — DeepSeek Harness (DSH) Browser / Desktop Overlay Client
+ * Starlight Gemini Pet v5.2 — DeepSeek Harness (DSH) Native Companion & In-Chat Card
  *
- * Mounts in DSH `shell.overlay` slot:
- * - Draggable Starlight Gemini-chan chibi companion with live outfit overlay & DSH session reactions
- * - Single-click: pat head (+3 star coins, heart fx, coax sulking)
- * - Double-click / Right-click / `/gemini-pet`: opens the full interactive v5.1 Starlight Gemini Pet
- *   card right inside DSH (with shop, 8 outfits, 8 foods, toys, jobs, multi-env API chat & telemetry)
+ * Mounts in TWO official DSH UI slots:
+ * 1. `conversation.chat.commandview` (key: "gemini-pet"):
+ *    Typing `/gemini-pet` in ANY DSH conversation embeds the FULL interactive Starlight Gemini Pet
+ *    card directly INLINE inside the chat message stream (just like Antigravity's open_pet_inline)!
+ * 2. `shell.overlay` (id: "starlight-gemini-pet"):
+ *    - Two placement modes:
+ *        * "composer" (DEFAULT): Perches flush directly ABOVE the DSH chat input box (`[data-composer-card]`),
+ *          just like a live pixel/chibi companion sitting on the chat bar!
+ *        * "free": Freely draggable anywhere inside DSH.
+ *    - Dual Art Styles (global save synced across DSH + Antigravity + Windows floating pet):
+ *        * "original": 2K Hi-Res crisp anime chibi (`_hi.png`, 560x560 native)
+ *        * "pixel":    16-bit blocky Pixel/Voxel chibi (`image-rendering: pixelated`, razor-sharp at 2K/4K!)
+ *    - Rock-solid resilience: NEVER vanishes on transient 404 or conversation switch!
  */
 ;(function () {
   "use strict";
@@ -18,19 +26,16 @@
       const { useState, useEffect, useRef, useCallback } = React;
 
       const POS_KEY = "dsh-starlight-gemini-pet:pos";
+      const COMP_OFF_KEY = "dsh-starlight-gemini-pet:composerOffsetX";
+      const DOCK_KEY = "dsh-starlight-gemini-pet:dockMode"; // "composer" | "free"
       const SIZE_KEY = "dsh-starlight-gemini-pet:size";
       const HIDDEN_KEY = "dsh-starlight-gemini-pet:hidden";
       const SIZES = [
-        { label: "小 (110px)", val: 110, asset: 125 },
-        { label: "中 (145px)", val: 145, asset: 150 },
-        { label: "大 (185px)", val: 185, asset: 200 },
+        { label: "小 (104px)", val: 104 },
+        { label: "中 (136px)", val: 136 },
+        { label: "大 (176px)", val: 176 },
+        { label: "特大 (220px)", val: 220 },
       ];
-
-      function assetSizeFor(px) {
-        if (px <= 115) return 125;
-        if (px <= 160) return 150;
-        return 200;
-      }
 
       function readStoredPos() {
         try {
@@ -40,26 +45,229 @@
             if (typeof p.x === "number" && typeof p.y === "number") return p;
           }
         } catch (_) {}
-        // Offset cleanly from bottom-right so we coexist peacefully with whale-on-desk!
         return {
           x: Math.max(24, (typeof window !== "undefined" ? window.innerWidth : 1280) - 310),
           y: Math.max(80, (typeof window !== "undefined" ? window.innerHeight : 800) - 210),
         };
       }
 
+      function readStoredDock() {
+        try {
+          const v = localStorage.getItem(DOCK_KEY);
+          if (v === "free" || v === "composer") return v;
+        } catch (_) {}
+        return "composer";
+      }
+
+      function readComposerOffsetX() {
+        try {
+          const v = Number(localStorage.getItem(COMP_OFF_KEY));
+          if (Number.isFinite(v)) return v;
+        } catch (_) {}
+        return 18; // Perch cleanly near left-top edge of the composer box (like the reference video!)
+      }
+
+      function findComposerRect() {
+        if (typeof document === "undefined") return null;
+        const el =
+          document.querySelector("[data-composer-card]") ||
+          document.querySelector("[data-composer-seat]") ||
+          document.querySelector("[data-composer-input]")?.closest("form, [class*='composer'], div");
+        if (!el || !el.getBoundingClientRect) return null;
+        const r = el.getBoundingClientRect();
+        if (r.width < 180 || r.height < 28 || r.bottom <= 0 || r.top >= window.innerHeight) return null;
+        return r;
+      }
+
+      function spriteUrl(style, pose) {
+        const folder = style === "pixel" ? "sprites_pixel" : "sprites";
+        return `/gemini-pet/assets/${folder}/${pose}_hi.png`;
+      }
+
+      function outfitUrl(style, outfit) {
+        const folder = style === "pixel" ? "outfits_pixel" : "outfits";
+        return `/gemini-pet/assets/${folder}/${outfit}_hi.png`;
+      }
+
+      /**
+       * Slot 1: `conversation.chat.commandview` (key: "gemini-pet")
+       * Renders the FULL interactive Gemini-chan pet card directly INLINE inside a DSH conversation!
+       */
+      function GeminiPetCommandCard(props) {
+        const outcome = props?.node?.outcome;
+        const [collapsed, setCollapsed] = useState(false);
+        const [styleMode, setStyleMode] = useState("original");
+
+        useEffect(() => {
+          fetch("/gemini-pet/api/state", { cache: "no-store" })
+            .then((r) => (r.ok ? r.json() : null))
+            .then((st) => {
+              if (st?.spriteStyle) setStyleMode(st.spriteStyle);
+            })
+            .catch(() => {});
+        }, []);
+
+        const toggleStyle = async () => {
+          const next = styleMode === "pixel" ? "original" : "pixel";
+          setStyleMode(next);
+          try {
+            await fetch("/gemini-pet/api/style", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ spriteStyle: next }),
+            });
+          } catch (_) {}
+        };
+
+        if (outcome && outcome.kind === "error") {
+          return h(
+            "div",
+            {
+              style: {
+                padding: "10px 14px",
+                borderRadius: "14px",
+                background: "rgba(254, 242, 242, 0.9)",
+                border: "1px solid rgba(220, 38, 38, 0.3)",
+                color: "#991B1B",
+                fontSize: "13px",
+              },
+            },
+            outcome.text || "打开 Gemini 娘失败"
+          );
+        }
+
+        // Non-inline subcommands (e.g. /gemini-pet status) render a compact crisp banner
+        const rawText = String(outcome?.text || "");
+        const isInlineCmd = !outcome || rawText.startsWith("INLINE_PET|") || rawText.includes("内嵌");
+        if (!isInlineCmd) {
+          return h(
+            "div",
+            {
+              style: {
+                padding: "10px 14px",
+                borderRadius: "14px",
+                background: "linear-gradient(90deg, rgba(245,238,255,0.95), rgba(255,247,251,0.95))",
+                border: "1px dashed rgba(139, 92, 246, 0.35)",
+                color: "#3B2866",
+                fontSize: "13px",
+                fontWeight: 500,
+              },
+            },
+            rawText
+          );
+        }
+
+        return h(
+          "div",
+          {
+            style: {
+              width: "100%",
+              maxWidth: "808px",
+              borderRadius: "18px",
+              overflow: "hidden",
+              background: "#FAF6FA",
+              border: "1.5px dashed rgba(139, 92, 246, 0.38)",
+              boxShadow: "0 10px 28px rgba(76, 29, 149, 0.14)",
+              margin: "6px 0",
+            },
+          },
+          h(
+            "div",
+            {
+              style: {
+                height: "36px",
+                padding: "0 12px",
+                display: "flex",
+                alignItems: "center",
+                justifyContent: "space-between",
+                background: "linear-gradient(90deg, #F5EEFF, #FFF7FB)",
+                borderBottom: collapsed ? "none" : "1px dashed rgba(139, 92, 246, 0.28)",
+                color: "#3B2866",
+                fontSize: "12.5px",
+                fontWeight: 600,
+              },
+            },
+            h("span", null, "🦊 Starlight Gemini 娘 · 对话内嵌互动卡片（与 Antigravity 全局存档互通）"),
+            h(
+              "div",
+              { style: { display: "flex", gap: "6px", alignItems: "center" } },
+              h(
+                "button",
+                {
+                  type: "button",
+                  onClick: toggleStyle,
+                  style: {
+                    border: "1px solid rgba(124,58,237,0.3)",
+                    background: styleMode === "pixel" ? "#5B21B6" : "#fff",
+                    color: styleMode === "pixel" ? "#fff" : "#5B21B6",
+                    borderRadius: "8px",
+                    padding: "2px 8px",
+                    fontSize: "11.5px",
+                    cursor: "pointer",
+                  },
+                },
+                styleMode === "pixel" ? "👾 像素体素风" : "✨ 2K高清原版"
+              ),
+              h(
+                "button",
+                {
+                  type: "button",
+                  onClick: () => setCollapsed((v) => !v),
+                  style: {
+                    border: "none",
+                    background: "rgba(124, 58, 237, 0.12)",
+                    color: "#4C1D95",
+                    borderRadius: "8px",
+                    padding: "2px 8px",
+                    fontSize: "11.5px",
+                    cursor: "pointer",
+                  },
+                },
+                collapsed ? "展开" : "收起"
+              )
+            )
+          ),
+          collapsed
+            ? null
+            : h("iframe", {
+                src: "/gemini-pet/app",
+                title: "Starlight Gemini Pet Inline",
+                style: {
+                  width: "100%",
+                  height: "462px",
+                  border: "none",
+                  display: "block",
+                  background: "#FAF6FA",
+                },
+              })
+        );
+      }
+
+      /**
+       * Slot 2: `shell.overlay` (id: "starlight-gemini-pet")
+       * Composer-perched (video style!) OR freely draggable companion + modal host
+       */
       function GeminiPetOverlay() {
         const [data, setData] = useState(null);
-        const [dead, setDead] = useState(false);
         const [panelOpen, setPanelOpen] = useState(false);
         const [menuOpen, setMenuOpen] = useState(false);
+        const [dockMode, setDockMode] = useState(readStoredDock);
+        const [composerOffsetX, setComposerOffsetX] = useState(readComposerOffsetX);
+        const [composerRect, setComposerRect] = useState(null);
         const [hidden, setHidden] = useState(() => {
-          try { return localStorage.getItem(HIDDEN_KEY) === "1"; } catch (_) { return false; }
+          try {
+            return localStorage.getItem(HIDDEN_KEY) === "1";
+          } catch (_) {
+            return false;
+          }
         });
         const [size, setSize] = useState(() => {
           try {
             const n = Number(localStorage.getItem(SIZE_KEY));
-            return n >= 90 && n <= 240 ? n : 145;
-          } catch (_) { return 145; }
+            return n >= 88 && n <= 260 ? n : 136;
+          } catch (_) {
+            return 136;
+          }
         });
         const [pos, setPos] = useState(readStoredPos);
         const [hearts, setHearts] = useState([]);
@@ -75,16 +283,12 @@
           bubbleTimerRef.current = setTimeout(() => setLocalBubble(""), ms);
         }, []);
 
-        // Poll DSH live state + shared pet state every 1.6s
+        // Poll DSH live state + shared pet state every 1.6s — NEVER setDead(true) on transient 404/reconnect!
         useEffect(() => {
           let alive = true;
           const poll = async () => {
             try {
               const r = await fetch("/gemini-pet/api/dsh-live", { cache: "no-store" });
-              if (r.status === 404) {
-                if (alive) setDead(true);
-                return;
-              }
               if (!r.ok) return;
               const j = await r.json();
               if (!alive) return;
@@ -107,7 +311,38 @@
           };
         }, []);
 
-        // Keep pet inside viewport on resize
+        // Track DSH composer box rect smoothly so in "composer" mode she perches directly on top of the chat bar!
+        useEffect(() => {
+          if (dockMode !== "composer") {
+            setComposerRect(null);
+            return;
+          }
+          const measure = () => {
+            const r = findComposerRect();
+            setComposerRect((prev) => {
+              if (!r && !prev) return prev;
+              if (
+                r &&
+                prev &&
+                Math.abs(r.left - prev.left) < 1 &&
+                Math.abs(r.top - prev.top) < 1 &&
+                Math.abs(r.width - prev.width) < 1
+              ) {
+                return prev;
+              }
+              return r ? { left: r.left, top: r.top, width: r.width, height: r.height } : null;
+            });
+          };
+          measure();
+          const iv = setInterval(measure, 220);
+          window.addEventListener("resize", measure);
+          return () => {
+            clearInterval(iv);
+            window.removeEventListener("resize", measure);
+          };
+        }, [dockMode]);
+
+        // Keep free position inside viewport on resize
         useEffect(() => {
           const onResize = () => {
             setPos((prev) => ({
@@ -119,7 +354,7 @@
           return () => window.removeEventListener("resize", onResize);
         }, [size]);
 
-        // Close context menu on outside click / Escape
+        // Close context menu / modal on outside click or Escape
         useEffect(() => {
           if (!menuOpen && !panelOpen) return;
           const onKey = (e) => {
@@ -137,12 +372,37 @@
           };
         }, [menuOpen, panelOpen]);
 
+        // Compute effective (x, y) — perched on composer top when in "composer" mode and composer is visible!
+        const effectivePos = (() => {
+          if (dockMode === "composer" && composerRect) {
+            const maxOff = Math.max(0, composerRect.width - size - 8);
+            const clampedOff = Math.max(4, Math.min(maxOff, composerOffsetX));
+            return {
+              x: Math.max(8, Math.min(window.innerWidth - size - 8, Math.round(composerRect.left + clampedOff))),
+              // Feet sit flush on top border of the composer box (slight 8px tuck so paws rest on the bar!)
+              y: Math.max(44, Math.round(composerRect.top - size + 10)),
+            };
+          }
+          return {
+            x: Math.max(8, Math.min(window.innerWidth - size - 8, pos.x)),
+            y: Math.max(44, Math.min(window.innerHeight - size - 8, pos.y)),
+          };
+        })();
+
         const onPointerDown = (e) => {
           if (e.button !== 0) return;
           setMenuOpen(false);
           movedRef.current = false;
-          dragRef.current = { startX: e.clientX, startY: e.clientY, origX: pos.x, origY: pos.y };
-          try { e.currentTarget.setPointerCapture(e.pointerId); } catch (_) {}
+          dragRef.current = {
+            startX: e.clientX,
+            startY: e.clientY,
+            origX: effectivePos.x,
+            origY: effectivePos.y,
+            origCompOff: composerOffsetX,
+          };
+          try {
+            e.currentTarget.setPointerCapture(e.pointerId);
+          } catch (_) {}
         };
 
         const onPointerMove = (e) => {
@@ -151,6 +411,21 @@
           const dy = e.clientY - dragRef.current.startY;
           if (Math.abs(dx) > 4 || Math.abs(dy) > 4) movedRef.current = true;
           if (!movedRef.current) return;
+          if (dockMode === "composer" && composerRect) {
+            // Dragging sideways slides her along the top of the composer bar!
+            // Dragging far up/away (>90px) smoothly detaches to free mode.
+            if (Math.abs(dy) > 90) {
+              setDockMode("free");
+              try {
+                localStorage.setItem(DOCK_KEY, "free");
+              } catch (_) {}
+            } else {
+              const maxOff = Math.max(0, composerRect.width - size - 8);
+              const nextOff = Math.max(4, Math.min(maxOff, dragRef.current.origCompOff + dx));
+              setComposerOffsetX(nextOff);
+              return;
+            }
+          }
           const nx = Math.max(8, Math.min(window.innerWidth - size - 8, dragRef.current.origX + dx));
           const ny = Math.max(40, Math.min(window.innerHeight - size - 8, dragRef.current.origY + dy));
           setPos({ x: nx, y: ny });
@@ -160,9 +435,17 @@
           if (!dragRef.current) return;
           const wasMoved = movedRef.current;
           dragRef.current = null;
-          try { e.currentTarget.releasePointerCapture(e.pointerId); } catch (_) {}
+          try {
+            e.currentTarget.releasePointerCapture(e.pointerId);
+          } catch (_) {}
           if (wasMoved) {
-            try { localStorage.setItem(POS_KEY, JSON.stringify(pos)); } catch (_) {}
+            try {
+              if (dockMode === "composer" && composerRect) {
+                localStorage.setItem(COMP_OFF_KEY, String(Math.round(composerOffsetX)));
+              } else {
+                localStorage.setItem(POS_KEY, JSON.stringify(pos));
+              }
+            } catch (_) {}
           }
         };
 
@@ -193,23 +476,61 @@
         const setSizeAndSave = (val) => {
           setSize(val);
           setMenuOpen(false);
-          try { localStorage.setItem(SIZE_KEY, String(val)); } catch (_) {}
+          try {
+            localStorage.setItem(SIZE_KEY, String(val));
+          } catch (_) {}
+        };
+
+        const switchDockMode = (mode) => {
+          setDockMode(mode);
+          setMenuOpen(false);
+          try {
+            localStorage.setItem(DOCK_KEY, mode);
+          } catch (_) {}
+          flashBubble(
+            mode === "composer"
+              ? "已贴合到对话框上方 ✨ 左右拖动可微调！"
+              : "已切换为自由拖拽悬浮模式 📌",
+            3000
+          );
+        };
+
+        const switchArtStyle = async (nextStyle) => {
+          setMenuOpen(false);
+          try {
+            const r = await fetch("/gemini-pet/api/style", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ spriteStyle: nextStyle }),
+            });
+            const j = await r.json();
+            if (j?.state) setData((prev) => (prev ? { ...prev, state: j.state } : prev));
+            flashBubble(j?.line || (nextStyle === "pixel" ? "已切换像素体素风 👾✨" : "已切换 2K 高清原版 ✨"), 3000);
+          } catch (_) {}
         };
 
         const toggleHidden = (val) => {
           setHidden(val);
           setMenuOpen(false);
-          try { localStorage.setItem(HIDDEN_KEY, val ? "1" : "0"); } catch (_) {}
+          try {
+            localStorage.setItem(HIDDEN_KEY, val ? "1" : "0");
+          } catch (_) {}
         };
 
         const resetPosition = () => {
+          setDockMode("composer");
+          setComposerOffsetX(18);
           const p = {
             x: Math.max(24, window.innerWidth - 310),
             y: Math.max(80, window.innerHeight - 210),
           };
           setPos(p);
           setMenuOpen(false);
-          try { localStorage.setItem(POS_KEY, JSON.stringify(p)); } catch (_) {}
+          try {
+            localStorage.setItem(DOCK_KEY, "composer");
+            localStorage.setItem(COMP_OFF_KEY, "18");
+            localStorage.setItem(POS_KEY, JSON.stringify(p));
+          } catch (_) {}
         };
 
         const launchDesktopOverlay = async () => {
@@ -225,14 +546,22 @@
           } catch (_) {}
         };
 
-        if (dead) return null;
-
-        const petState = data?.state || { level: 1, coins: 120, outfit: "classic", hunger: 82, energy: 92, mood: 86, sulking: false };
+        const petState = data?.state || {
+          level: 1,
+          coins: 120,
+          spriteStyle: "original",
+          outfit: "classic",
+          hunger: 82,
+          energy: 92,
+          mood: 86,
+          sulking: false,
+        };
         const liveInfo = data?.live || { activity: "idle", pose: "idle", bubble: "" };
         const pose = liveInfo.pose || (petState.sulking ? "poke" : "idle");
         const outfit = petState.outfit || "classic";
-        const aSize = assetSizeFor(size);
-        const bubble = localBubble || liveInfo.bubble || (petState.sulking ? "💢 正在生小气中（点我摸头哄哄嘛）" : "");
+        const artStyle = petState.spriteStyle === "pixel" ? "pixel" : "original";
+        const bubble =
+          localBubble || liveInfo.bubble || (petState.sulking ? "💢 正在生小气中（点我摸头哄哄嘛）" : "");
         const isApproval = liveInfo.activity === "approval";
 
         const modalEl = panelOpen
@@ -258,7 +587,7 @@
                   onClick: (e) => e.stopPropagation(),
                   style: {
                     width: "min(812px, 96vw)",
-                    height: "min(490px, 90vh)",
+                    height: "min(494px, 90vh)",
                     background: "#FAF6FA",
                     borderRadius: "20px",
                     boxShadow: "0 24px 64px rgba(45, 27, 94, 0.32), 0 0 0 1px rgba(139, 92, 246, 0.25)",
@@ -286,11 +615,28 @@
                   h(
                     "span",
                     null,
-                    `✨ Starlight Gemini 娘 · Lv.${petState.level} · 🪙 ${petState.coins}（与 Antigravity 全局存档互通）`
+                    `✨ Starlight Gemini 娘 · Lv.${petState.level} · 🪙 ${petState.coins}（聊天内输入 /gemini-pet 也可直接内嵌到对话）`
                   ),
                   h(
                     "div",
                     { style: { display: "flex", gap: "8px", alignItems: "center" } },
+                    h(
+                      "button",
+                      {
+                        type: "button",
+                        onClick: () => switchArtStyle(artStyle === "pixel" ? "original" : "pixel"),
+                        style: {
+                          border: "1px solid rgba(124,58,237,0.28)",
+                          background: artStyle === "pixel" ? "#5B21B6" : "#fff",
+                          color: artStyle === "pixel" ? "#fff" : "#5B21B6",
+                          borderRadius: "8px",
+                          padding: "2px 8px",
+                          fontSize: "11.5px",
+                          cursor: "pointer",
+                        },
+                      },
+                      artStyle === "pixel" ? "👾 像素体素" : "✨ 高清原版"
+                    ),
                     h(
                       "button",
                       {
@@ -342,7 +688,6 @@
             )
           : null;
 
-        // Collapsed mini pill when hidden
         if (hidden) {
           return h(
             React.Fragment,
@@ -375,6 +720,11 @@
           );
         }
 
+        const imgRenderStyle =
+          artStyle === "pixel"
+            ? { imageRendering: "pixelated" }
+            : { imageRendering: "auto" };
+
         return h(
           React.Fragment,
           null,
@@ -383,14 +733,13 @@
             {
               style: {
                 position: "fixed",
-                left: pos.x + "px",
-                top: pos.y + "px",
+                left: effectivePos.x + "px",
+                top: effectivePos.y + "px",
                 zIndex: 9100,
                 userSelect: "none",
                 touchAction: "none",
               },
             },
-            // Speech bubble
             bubble
               ? h(
                   "div",
@@ -421,7 +770,6 @@
                   bubble
                 )
               : null,
-            // Approval highlight ring
             isApproval
               ? h("div", {
                   style: {
@@ -434,7 +782,6 @@
                   },
                 })
               : null,
-            // Right-click menu
             menuOpen
               ? h(
                   "div",
@@ -443,8 +790,8 @@
                     style: {
                       position: "absolute",
                       bottom: size + 10 + "px",
-                      right: 0,
-                      minWidth: "182px",
+                      left: 0,
+                      minWidth: "204px",
                       background: "rgba(252, 249, 255, 0.98)",
                       color: "#312054",
                       border: "1px solid rgba(139, 92, 246, 0.3)",
@@ -469,7 +816,44 @@
                     `✨ Lv.${petState.level} · 🪙${petState.coins} · 🍚${Math.round(petState.hunger)}% · ⚡${Math.round(petState.energy)}%`
                   ),
                   h("div", { className: "sgp-mi", onClick: () => { setMenuOpen(false); setPanelOpen(true); } }, "🎀 打开完整互动面板 / 聊天"),
-                  h("div", { className: "sgp-mi", onClick: launchDesktopOverlay }, "🖥 启动独立透明桌宠"),
+                  h(
+                    "div",
+                    {
+                      className: "sgp-mi",
+                      onClick: () => switchArtStyle("original"),
+                      style: artStyle === "original" ? { fontWeight: 700, color: "#6D28D9" } : undefined,
+                    },
+                    (artStyle === "original" ? "● " : "○ ") + "✨ 2K 高清原版立绘"
+                  ),
+                  h(
+                    "div",
+                    {
+                      className: "sgp-mi",
+                      onClick: () => switchArtStyle("pixel"),
+                      style: artStyle === "pixel" ? { fontWeight: 700, color: "#6D28D9" } : undefined,
+                    },
+                    (artStyle === "pixel" ? "● " : "○ ") + "👾 像素体素风（清晰点阵）"
+                  ),
+                  h("div", { style: { borderTop: "1px dashed rgba(139,92,246,0.2)", margin: "4px 0" } }),
+                  h(
+                    "div",
+                    {
+                      className: "sgp-mi",
+                      onClick: () => switchDockMode("composer"),
+                      style: dockMode === "composer" ? { fontWeight: 700, color: "#6D28D9" } : undefined,
+                    },
+                    (dockMode === "composer" ? "● " : "○ ") + "💬 贴合对话框上方"
+                  ),
+                  h(
+                    "div",
+                    {
+                      className: "sgp-mi",
+                      onClick: () => switchDockMode("free"),
+                      style: dockMode === "free" ? { fontWeight: 700, color: "#6D28D9" } : undefined,
+                    },
+                    (dockMode === "free" ? "● " : "○ ") + "📌 自由悬浮拖拽"
+                  ),
+                  h("div", { style: { borderTop: "1px dashed rgba(139,92,246,0.2)", margin: "4px 0" } }),
                   SIZES.map((s) =>
                     h(
                       "div",
@@ -482,11 +866,12 @@
                       (s.val === size ? "● " : "○ ") + "尺寸 " + s.label
                     )
                   ),
+                  h("div", { style: { borderTop: "1px dashed rgba(139,92,246,0.2)", margin: "4px 0" } }),
+                  h("div", { className: "sgp-mi", onClick: launchDesktopOverlay }, "🖥 启动独立透明桌宠"),
                   h("div", { className: "sgp-mi", onClick: resetPosition }, "↺ 回到默认位置"),
                   h("div", { className: "sgp-mi", onClick: () => toggleHidden(true) }, "🙈 暂时收起到角落")
                 )
               : null,
-            // Sprite container
             h(
               "div",
               {
@@ -496,7 +881,7 @@
                 onClick: onPat,
                 onDoubleClick,
                 onContextMenu,
-                title: `星芒 Gemini 娘 Lv.${petState.level}（单击摸头 · 双击打开完整互动面板 · 拖拽移动 · 右键菜单）`,
+                title: `星芒 Gemini 娘 Lv.${petState.level}（单击摸头 · 双击打开完整面板 · 拖拽移动 · 右键切体素风/位置 · 聊天发 /gemini-pet 可直接内嵌到对话）`,
                 className:
                   liveInfo.activity === "thinking" || liveInfo.activity === "tool"
                     ? "sgp-bob-fast"
@@ -510,7 +895,7 @@
                 },
               },
               h("img", {
-                src: `/gemini-pet/assets/sprites/${pose}_${aSize}.png`,
+                src: spriteUrl(artStyle, pose),
                 draggable: false,
                 alt: "Starlight Gemini Pet",
                 style: {
@@ -520,11 +905,12 @@
                   height: "100%",
                   objectFit: "contain",
                   pointerEvents: "none",
+                  ...imgRenderStyle,
                 },
               }),
               outfit !== "classic"
                 ? h("img", {
-                    src: `/gemini-pet/assets/outfits/${outfit}_${aSize}.png`,
+                    src: outfitUrl(artStyle, outfit),
                     draggable: false,
                     alt: "",
                     style: {
@@ -534,11 +920,11 @@
                       height: "100%",
                       objectFit: "contain",
                       pointerEvents: "none",
+                      ...imgRenderStyle,
                     },
                   })
                 : null
             ),
-            // Heart particles
             hearts.map((id) =>
               h(
                 "span",
@@ -572,6 +958,14 @@
         name: "dsh-starlight-gemini-pet",
         inject: ["slots"],
         apply: function (ctx) {
+          // 1. Native in-chat embedded interactive pet card when user runs `/gemini-pet`!
+          ctx.slots.inject("conversation.chat.commandview", function* () {
+            yield ctx.slots.register(
+              { name: "conversation.chat.commandview", key: "gemini-pet" },
+              GeminiPetCommandCard
+            );
+          });
+          // 2. Live companion overlay (perches above composer by default, or free drag)
           ctx.slots.inject("shell.overlay", function* () {
             yield ctx.slots.register(
               { name: "shell.overlay", id: "starlight-gemini-pet", order: 65 },

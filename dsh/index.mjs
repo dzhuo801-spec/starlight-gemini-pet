@@ -77,6 +77,7 @@ function defaultState() {
     coins: 120,
     muted: false,
     pomoMins: 25,
+    spriteStyle: "original",
     outfit: "classic",
     unlockedOutfits: ["classic"],
     unlockedToys: ["yarn", "wand"],
@@ -133,6 +134,7 @@ function normalizeState(raw) {
     ...raw,
     displayMode: "full",
     schemaVersion: 3,
+    spriteStyle: raw.spriteStyle === "pixel" ? "pixel" : "original",
     unlockedOutfits: Array.from(
       new Set([
         "classic",
@@ -174,7 +176,7 @@ function totalProgressScore(s) {
   );
 }
 
-function writeState(incoming, forceReset = false) {
+function writeState(incoming, forceReset = false, allowDisableFloating = false) {
   ensureDataDir();
   const prev = readState();
   const next = normalizeState(incoming);
@@ -187,6 +189,9 @@ function writeState(incoming, forceReset = false) {
       next.stats.pats + next.stats.pokes + next.stats.feeds + next.stats.jobsDone === 0;
     if (prevScore > 1050 && looksLikeFreshDefault && nextScore < prevScore) {
       return prev;
+    }
+    if (!allowDisableFloating && prev.floating?.enabled === true && next.floating?.enabled === false) {
+      next.floating.enabled = true;
     }
     next.unlockedOutfits = Array.from(
       new Set([...prev.unlockedOutfits, ...next.unlockedOutfits])
@@ -228,7 +233,7 @@ function controlFloatingDesktopPet(opts = {}) {
     nextFl.followAntigravity = opts.followAntigravity;
   }
 
-  const saved = writeState({ ...cur, floating: nextFl }, false);
+  const saved = writeState({ ...cur, floating: nextFl }, false, true);
   if (nextFl.enabled === false) {
     return { ok: true, enabled: false, anchor: nextFl.anchor, state: saved, message: "已隐藏桌面透明悬浮挂件。" };
   }
@@ -449,33 +454,45 @@ export function apply(ctx, config = {}) {
     }
   });
 
-  // Register DSH slash command: /gemini-pet [open|chat|float|status]
+  // Register DSH slash command: /gemini-pet [inline|panel|chat|pixel|original|float|status]
   ctx.effect(() =>
     ctx.commands.register({
       name: "gemini-pet",
-      description: "打开或控制星芒异瞳狐耳 Gemini 娘小宠物（/gemini-pet [open|chat|float|status]）",
+      description: "在当前 DSH 对话内直接嵌入星芒 Gemini 娘互动卡片（/gemini-pet [inline|panel|pixel|original|float|status]）",
       handler: async (_ctx, rawArgs) => {
         const sub = String(rawArgs || "").trim().toLowerCase();
         const st = readState();
         if (sub === "status") {
           return {
             kind: "success",
-            text: `✨ Gemini 娘 Lv.${st.level} · ${st.coins} 星币 | 饱食 ${Math.round(st.hunger)}% · 精力 ${Math.round(st.energy)}% · 心情 ${Math.round(st.mood)}%${st.sulking ? " · 💢生小气中" : ""}`,
+            text: `✨ Gemini 娘 Lv.${st.level} · ${st.coins} 星币 | 画风：${st.spriteStyle === "pixel" ? "像素体素" : "2K高清原版"} | 饱食 ${Math.round(st.hunger)}% · 精力 ${Math.round(st.energy)}% · 心情 ${Math.round(st.mood)}%${st.sulking ? " · 💢生小气中" : ""}`,
+          };
+        }
+        if (sub === "pixel" || sub === "voxel" || sub === "original" || sub === "hd") {
+          const nextStyle = sub === "pixel" || sub === "voxel" ? "pixel" : "original";
+          const saved = writeState({ ...st, spriteStyle: nextStyle }, false);
+          setBubble(nextStyle === "pixel" ? "切换为像素体素风啦 👾✨" : "切换为 2K 高清原版立绘啦 ✨", "cheer", 4200);
+          return {
+            kind: "success",
+            text: `已切换画风为【${nextStyle === "pixel" ? "👾 像素体素风" : "✨ 2K 高清原版"}】（Lv.${saved.level} · ${saved.coins} 星币）✨`,
           };
         }
         if (sub === "float") {
           const r = controlFloatingDesktopPet({ enabled: true, anchor: "corner_br" });
           return { kind: r.ok ? "success" : "error", text: r.message };
         }
-        if (sub === "chat") {
-          live.openChatSeq += 1;
+        if (sub === "panel" || sub === "modal") {
           live.openPanelSeq += 1;
-          setBubble("主人来找我聊天啦~ 💬", "cheer", 4000);
-          return { kind: "success", text: `已为你展开 Gemini 娘完整互动面板与聊天室（Lv.${st.level} · ${st.coins} 星币）✨` };
+          setBubble("完整互动面板已展开，快跟我玩吧 ✨", "cheer", 4000);
+          return { kind: "success", text: `已为你展开 Gemini 娘弹窗互动面板（Lv.${st.level} · ${st.coins} 星币）✨` };
         }
-        live.openPanelSeq += 1;
-        setBubble("Gemini 娘报道！来摸摸头或逛商店吧 ✨", "cheer", 4000);
-        return { kind: "success", text: `已为你展开 Gemini 娘小宠物面板（Lv.${st.level} · ${st.coins} 星币）✨` };
+        // Default (/gemini-pet or /gemini-pet inline or /gemini-pet chat):
+        // Renders directly INLINE inside the DSH conversation via conversation.chat.commandview!
+        setBubble("已经直接内嵌到对话里啦！来摸摸头或聊天吧 ✨", "cheer", 4200);
+        return {
+          kind: "success",
+          text: `INLINE_PET|Lv.${st.level}|${st.coins}|${st.spriteStyle}|已直接内嵌 Gemini 娘完整互动卡片到当前对话 ✨`,
+        };
       },
     })
   );
@@ -710,6 +727,21 @@ export function apply(ctx, config = {}) {
                 ? "唔喵…有点困啦，双击面板哄我补觉好不好 💤"
                 : "呼噜呼噜~ 主人摸头最舒服啦 ♡ (+3🪙)";
           setBubble(line, "pat", 3600);
+          return sendJson(res, 200, { ok: true, state: saved, line });
+        },
+      }),
+      ctx.webServer.register({
+        kind: "exact",
+        path: "/gemini-pet/api/style",
+        handler: async (req, res) => {
+          if (req.method !== "POST") return sendJson(res, 405, { error: "POST only" });
+          const body = await readBody(req, res);
+          if (body === null) return;
+          const cur = readState();
+          const nextStyle = body.spriteStyle === "pixel" ? "pixel" : "original";
+          const saved = writeState({ ...cur, spriteStyle: nextStyle }, false);
+          const line = nextStyle === "pixel" ? "已切换为【👾 像素体素风】高分屏超清晰 ✨" : "已切换为【✨ 2K 高清原版】细腻立绘 ✨";
+          setBubble(line, "cheer", 3400);
           return sendJson(res, 200, { ok: true, state: saved, line });
         },
       }),

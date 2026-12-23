@@ -2,6 +2,26 @@
 
 All notable changes to **Starlight Gemini Pet** are documented in this file.
 
+## [5.2.0] - 2026-12-23
+
+### Added
+- **🎨 双画风一键切换（2K 高清原版 / 👾 16-bit 像素体素风）**：
+  - 原版立绘由 2K 锐化精灵表重新提取为 **560×560 高清母版**，悬浮桌宠扩展至 `420px` 多档尺寸，高分屏（2K/4K/HiDPI）下彻底告别模糊；
+  - 全新绘制 6 姿态 **16-bit 像素体素风** 精灵与配套像素换装，采用整数倍最近邻缩放与 `image-rendering: pixelated`，任何分辨率下都保持清晰方块点阵质感；
+  - 画风选择全局同步于 Antigravity 内嵌卡片、Windows 悬浮桌宠右键菜单及 DSH 桌面端。
+- **💬 DSH 原生对话内嵌 & 贴合对话框上方**：
+  - 注册官方 `conversation.chat.commandview` 槽位：在 DSH 聊天输入 `/gemini-pet` 直接将完整可互动宠物卡片**内嵌到当前对话流中**；
+  - 伴生挂件默认自动贴合在 DSH 聊天输入框正上方（`[data-composer-card]`），支持沿输入框横向微调或切换自由悬浮模式。
+
+### Fixed
+- **修复切换对话偶发消失**：
+  - 在 `pet-mcp-server.mjs` / `dsh/index.mjs` 增加 `allowDisableFloating` 防护，防止旧对话卡片刷新时误把 `floating.enabled` 覆盖为 `false` 导致悬浮桌宠退出；
+  - 升级 `floating-pet.pyw` 窗口追踪：过滤 DWM 隐身窗口与工具窗口、增加 1.5s 切焦点防抖、跳过置顶兄弟窗口防止沉到 Antigravity 背后，并改为 Windows 虚拟多屏边界裁剪；
+  - 移除 `dsh/client.js` 遇到瞬时 404 即永久隐藏（`setDead`）的逻辑。
+- **修复快捷对话无法打字**：
+  - `floating-pet.pyw` 在打开独立快捷对话前调用 `AllowSetForegroundWindow(-1)`，子窗口采用 `AttachThreadInput + SetForegroundWindow + SetActiveWindow + SetFocus` 强制获取 Win32 键盘与中文输入法焦点，且默认不锁死 `-topmost`；
+  - 修复内嵌/DSH 聊天框中文输入法回车上屏误发送问题（增加 `e.isComposing` 判定）。
+
 ## [5.1.0] - 2026-12-22
 
 ### Added
