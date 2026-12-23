@@ -102,6 +102,11 @@ function defaultState() {
       opacity: 100,
     },
     floating: defaultFloating(),
+    fieldTimestamps: {
+      spriteStyle: 0,
+      outfit: 0,
+      floating: 0,
+    },
     stats: {
       pats: 0,
       pokes: 0,
@@ -152,6 +157,11 @@ function normalizeState(raw) {
     inventory: { ...def.inventory, ...(raw.inventory || {}) },
     layout: lay,
     floating: { ...def.floating, ...(raw.floating || {}) },
+    fieldTimestamps: {
+      spriteStyle: Number(raw.fieldTimestamps?.spriteStyle || 0),
+      outfit: Number(raw.fieldTimestamps?.outfit || 0),
+      floating: Number(raw.fieldTimestamps?.floating || 0),
+    },
     stats: { ...def.stats, ...(raw.stats || {}) },
   };
 }
@@ -180,7 +190,11 @@ function totalProgressScore(s) {
 function writeState(incoming, forceReset = false, allowDisableFloating = false) {
   ensureDataDir();
   const prev = readState();
-  const next = normalizeState(incoming);
+  const isPassive = Boolean(incoming && incoming._passive);
+  const cleanedIncoming = incoming && typeof incoming === "object" ? { ...incoming } : incoming;
+  if (cleanedIncoming && typeof cleanedIncoming === "object") delete cleanedIncoming._passive;
+  const next = normalizeState(cleanedIncoming);
+  const now = Date.now();
 
   if (!forceReset) {
     const prevScore = totalProgressScore(prev);
@@ -191,6 +205,35 @@ function writeState(incoming, forceReset = false, allowDisableFloating = false) 
     if (prevScore > 1050 && looksLikeFreshDefault && nextScore < prevScore) {
       return prev;
     }
+
+    const prevTs = prev.fieldTimestamps || { spriteStyle: 0, outfit: 0, floating: 0 };
+    const incTs = next.fieldTimestamps || { spriteStyle: 0, outfit: 0, floating: 0 };
+
+    if (isPassive || incTs.spriteStyle < prevTs.spriteStyle) {
+      next.spriteStyle = prev.spriteStyle;
+      next.fieldTimestamps.spriteStyle = prevTs.spriteStyle;
+    } else if (next.spriteStyle !== prev.spriteStyle) {
+      next.fieldTimestamps.spriteStyle = Math.max(now, incTs.spriteStyle);
+    } else {
+      next.fieldTimestamps.spriteStyle = Math.max(prevTs.spriteStyle, incTs.spriteStyle);
+    }
+
+    if (isPassive || incTs.outfit < prevTs.outfit) {
+      next.outfit = prev.outfit;
+      next.fieldTimestamps.outfit = prevTs.outfit;
+    } else if (next.outfit !== prev.outfit) {
+      next.fieldTimestamps.outfit = Math.max(now, incTs.outfit);
+    } else {
+      next.fieldTimestamps.outfit = Math.max(prevTs.outfit, incTs.outfit);
+    }
+
+    if (isPassive || (!allowDisableFloating && incTs.floating < prevTs.floating)) {
+      next.floating = { ...prev.floating };
+      next.fieldTimestamps.floating = prevTs.floating;
+    } else {
+      next.fieldTimestamps.floating = Math.max(prevTs.floating, incTs.floating, allowDisableFloating ? now : 0);
+    }
+
     if (!allowDisableFloating && prev.floating?.enabled === true && next.floating?.enabled === false) {
       next.floating.enabled = true;
     }
@@ -213,8 +256,8 @@ function writeState(incoming, forceReset = false, allowDisableFloating = false) 
     next.stats.coinsEarned = Math.max(prev.stats.coinsEarned, next.stats.coinsEarned);
   }
 
-  next.updatedAt = Date.now();
-  const tmpFile = `${STATE_FILE}.${process.pid}.${Date.now()}.tmp`;
+  next.updatedAt = now;
+  const tmpFile = `${STATE_FILE}.${process.pid}.${now}.tmp`;
   fs.writeFileSync(tmpFile, JSON.stringify(next, null, 2), "utf8");
   fs.renameSync(tmpFile, STATE_FILE);
   return next;
@@ -234,7 +277,11 @@ function controlFloatingDesktopPet(opts = {}) {
     nextFl.followAntigravity = opts.followAntigravity;
   }
 
-  const saved = writeState({ ...cur, floating: nextFl }, false, true);
+  const saved = writeState({
+    ...cur,
+    floating: nextFl,
+    fieldTimestamps: { ...(cur.fieldTimestamps || {}), floating: Date.now() },
+  }, false, true);
   if (nextFl.enabled === false) {
     return { ok: true, enabled: false, anchor: nextFl.anchor, state: saved, message: "已隐藏桌面透明悬浮挂件。" };
   }
@@ -527,11 +574,15 @@ export function apply(ctx, config = {}) {
         }
         if (sub === "pixel" || sub === "voxel" || sub === "original" || sub === "hd") {
           const nextStyle = sub === "pixel" || sub === "voxel" ? "pixel" : "original";
-          const saved = writeState({ ...st, spriteStyle: nextStyle }, false);
-          setBubble(nextStyle === "pixel" ? "切换为像素体素风啦 👾✨" : "切换为 2K 高清原版立绘啦 ✨", "cheer", 4200);
+          const saved = writeState({
+            ...st,
+            spriteStyle: nextStyle,
+            fieldTimestamps: { ...(st.fieldTimestamps || {}), spriteStyle: Date.now() },
+          }, false);
+          setBubble(nextStyle === "pixel" ? "切换为高清像素体素风啦 👾✨" : "切换为 2K 高清原版立绘啦 ✨", "cheer", 4200);
           return {
             kind: "success",
-            text: `已切换画风为【${nextStyle === "pixel" ? "👾 像素体素风" : "✨ 2K 高清原版"}】（Lv.${saved.level} · ${saved.coins} 星币）✨`,
+            text: `已切换画风为【${nextStyle === "pixel" ? "👾 高清像素体素风" : "✨ 2K 高清原版"}】（Lv.${saved.level} · ${saved.coins} 星币）✨`,
           };
         }
         if (sub === "float") {
@@ -796,8 +847,12 @@ export function apply(ctx, config = {}) {
           if (body === null) return;
           const cur = readState();
           const nextStyle = body.spriteStyle === "pixel" ? "pixel" : "original";
-          const saved = writeState({ ...cur, spriteStyle: nextStyle }, false);
-          const line = nextStyle === "pixel" ? "已切换为【👾 HD 像素体素风】192px 超清点阵 ✨" : "已切换为【✨ 2K 高清原版】零白边立绘 ✨";
+          const saved = writeState({
+            ...cur,
+            spriteStyle: nextStyle,
+            fieldTimestamps: { ...(cur.fieldTimestamps || {}), spriteStyle: Date.now() },
+          }, false);
+          const line = nextStyle === "pixel" ? "已切换为【👾 HD 像素体素风】超清无锯齿点阵 ✨" : "已切换为【✨ 2K 高清原版】超清零白边立绘 ✨";
           setBubble(line, "cheer", 3400);
           return sendJson(res, 200, { ok: true, state: saved, line });
         },

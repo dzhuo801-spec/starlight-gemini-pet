@@ -9,9 +9,9 @@ description: 打开并控制星芒异瞳狐耳 Gemini 娘 AI 电子宠物 v5.0�
 
 ## 重要调用规则（跨窗口 / 新对话必遵守）
 
-1. **默认直接内嵌到当前对话（图4位置）**：只要用户在对话中说「打开小宠物 / 召唤 Gemini 娘 / 内嵌宠物 / 和小宠物聊天 / 看额度」，**必须优先调用 `open_pet_inline`**，把完整双栏面板（含「💬 聊天」多 API 对话与「📊 观测台」）直接内嵌到当前对话流里。
+1. **默认直接内嵌到当前对话**：只要用户在对话中说「打开小宠物 / 召唤 Gemini 娘 / 内嵌宠物 / 和小宠物聊天 / 看额度」，**必须优先调用 `open_pet_inline`**，把完整双栏面板（含「💬 聊天」多 API 对话与「📊 观测台」）直接内嵌到当前对话流里。
 2. **仅当用户明确要求打开侧边栏时**：才调用 `open_pet`（侧边伴生面板 / 左侧全局栏）。
-3. **窗口右下角透明悬浮挂件（图2位置）**：调用 `launch_floating_pet`（`anchor: "corner_br", enabled: true`），双击或右键支持原生独立窗口 AI 快捷对话与额度播报。
-4. **聊天输入框正上方悬浮挂件（图3位置）**：调用 `launch_floating_pet`（`anchor: "composer_top", enabled: true`）。
+3. **窗口右下角透明悬浮挂件**：调用 `launch_floating_pet`（`anchor: "corner_br", enabled: true`），双击或右键支持原生独立窗口 AI 快捷对话与额度播报。
+4. **聊天输入框正上方悬浮挂件**：调用 `launch_floating_pet`（`anchor: "composer_top", enabled: true`）。
 5. **隐藏悬浮挂件（仅保留对话内嵌）**：调用 `launch_floating_pet`（`enabled: false`）。
 6. **查看全局宠物状态**：调用 `get_pet_summary`（绝不暴露用户私有 API Key）。

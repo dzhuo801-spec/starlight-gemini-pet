@@ -39,7 +39,7 @@
       const SIZE_KEY = "dsh-starlight-gemini-pet:size";
       const HIDDEN_KEY = "dsh-starlight-gemini-pet:hidden";
       const HANDLED_TS_KEY = "dsh-starlight-gemini-pet:lastPanelAt";
-      const ASSET_VER = "540";
+      const ASSET_VER = "550";
       const SIZES = [
         { label: "小 (104px)", val: 104 },
         { label: "中 (136px)", val: 136 },
@@ -462,6 +462,8 @@
         const patrolRef = useRef(patrol);
         const composerOffRef = useRef(composerOffsetX);
         const posRef = useRef(pos);
+        const renderXYRef = useRef({ x: pos.x, y: pos.y });
+        const localStyleLockRef = useRef({ style: "", until: 0 });
         const activityRef = useRef("idle");
 
         // Spring physics & patrol AI state
@@ -551,7 +553,14 @@
         useEffect(() => {
           let rafId = 0;
           let lastT = performance.now();
-          let syncPosAccum = 0;
+
+          const applyContainerXY = (x, y) => {
+            renderXYRef.current.x = x;
+            renderXYRef.current.y = y;
+            if (containerRef.current) {
+              containerRef.current.style.transform = `translate3d(${x.toFixed(2)}px, ${y.toFixed(2)}px, 0)`;
+            }
+          };
 
           const step = (nowMs) => {
             const dt = Math.min(0.05, Math.max(0.004, (nowMs - lastT) / 1000));
@@ -619,7 +628,7 @@
               if (!patrolRef.current) ph.facing = 1;
             }
 
-            // 3. Autonomous Patrol State Machine (composer mode OR free mode — NEVER no-ops!)
+            // 3. Butter-Smooth GPU-Composited 60FPS Autonomous Patrol (ZERO React re-renders during motion!)
             if (patrolRef.current && !dragRef.current) {
               if (t >= ph.pStateUntil) {
                 const roll = Math.random();
@@ -670,10 +679,9 @@
                     ph.pDir = 1;
                   }
                   composerOffRef.current = nextOff;
-                  if (containerRef.current) {
-                    const xPx = Math.max(8, Math.min(window.innerWidth - curSize - 8, Math.round(cr.left + nextOff)));
-                    containerRef.current.style.left = xPx + "px";
-                  }
+                  const xPx = Math.max(8, Math.min(window.innerWidth - curSize - 8, cr.left + nextOff));
+                  const yPx = Math.max(44, cr.top - curSize + 10);
+                  applyContainerXY(xPx, yPx);
                 } else {
                   const minX = 16;
                   const maxX = Math.max(minX + 40, window.innerWidth - curSize - 16);
@@ -686,16 +694,7 @@
                     ph.pDir = 1;
                   }
                   posRef.current = { x: nextX, y: posRef.current.y };
-                  if (containerRef.current) {
-                    containerRef.current.style.left = Math.round(nextX) + "px";
-                  }
-                }
-
-                syncPosAccum += dt;
-                if (syncPosAccum >= 0.35) {
-                  syncPosAccum = 0;
-                  if (useComposer) setComposerOffsetX(Math.round(composerOffRef.current));
-                  else setPos({ x: Math.round(posRef.current.x), y: posRef.current.y });
+                  applyContainerXY(nextX, Math.max(44, Math.min(window.innerHeight - curSize - 8, posRef.current.y)));
                 }
 
                 ph.facing = ph.pDir >= 0 ? 1 : -1;
@@ -761,6 +760,11 @@
               if (!r.ok) return;
               const j = await r.json();
               if (!alive) return;
+              // Respect brief local optimistic style lock so an in-flight poll never flickers back
+              const lock = localStyleLockRef.current;
+              if (lock.style && Date.now() < lock.until && j?.state) {
+                j.state.spriteStyle = lock.style;
+              }
               setData(j);
               activityRef.current = j?.live?.activity || "idle";
               if (Array.isArray(j?.live?.panelTurns)) {
@@ -879,12 +883,15 @@
           if (e.button !== 0) return;
           setMenuOpen(false);
           movedRef.current = false;
+          // Use live rendered coordinates (important if grabbing mid-patrol!)
+          const curX = patrolRef.current ? renderXYRef.current.x : effectivePos.x;
+          const curY = patrolRef.current ? renderXYRef.current.y : effectivePos.y;
           dragRef.current = {
             startX: e.clientX,
             startY: e.clientY,
-            origX: effectivePos.x,
-            origY: effectivePos.y,
-            origCompOff: composerOffsetX,
+            origX: curX,
+            origY: curY,
+            origCompOff: composerOffRef.current,
           };
           try {
             e.currentTarget.setPointerCapture(e.pointerId);
@@ -994,6 +1001,16 @@
               flashBubble("🚶 巡游模式开启！看我蹦蹦跳跳巡逻工作台 ✨", 3000);
             } else {
               ph.facing = 1;
+              // Persist final patrol position cleanly once patrol stops!
+              if (dockModeRef.current === "composer" && composerRectRef.current) {
+                const finalOff = Math.round(composerOffRef.current);
+                setComposerOffsetX(finalOff);
+                try { localStorage.setItem(COMP_OFF_KEY, String(finalOff)); } catch (_) {}
+              } else {
+                const finalPos = { x: Math.round(posRef.current.x), y: Math.round(posRef.current.y) };
+                setPos(finalPos);
+                try { localStorage.setItem(POS_KEY, JSON.stringify(finalPos)); } catch (_) {}
+              }
               flashBubble("巡游散步暂停，乖乖陪主人待机 ✨", 2400);
             }
             return next;
@@ -1002,17 +1019,20 @@
 
         const switchArtStyle = async (nextStyle) => {
           setMenuOpen(false);
+          const cleanStyle = nextStyle === "pixel" ? "pixel" : "original";
+          localStyleLockRef.current = { style: cleanStyle, until: Date.now() + 4000 };
+          setData((prev) => (prev ? { ...prev, state: { ...(prev.state || {}), spriteStyle: cleanStyle } } : prev));
           startAnim("pat", 0.7, { sx: 1.16, sy: 0.85, jumpVy: 155 });
           emitFx(["✨", "⭐"], 5);
           try {
             const r = await fetch("/gemini-pet/api/style", {
               method: "POST",
               headers: { "content-type": "application/json" },
-              body: JSON.stringify({ spriteStyle: nextStyle }),
+              body: JSON.stringify({ spriteStyle: cleanStyle }),
             });
             const j = await r.json();
             if (j?.state) setData((prev) => (prev ? { ...prev, state: j.state } : prev));
-            flashBubble(j?.line || (nextStyle === "pixel" ? "已切换 HD 像素体素风 👾✨" : "已切换 2K 高清原版 ✨"), 3000);
+            flashBubble(j?.line || (cleanStyle === "pixel" ? "已切换 HD 像素体素风 👾✨" : "已切换 2K 高清原版 ✨"), 3000);
           } catch (_) {}
         };
 
@@ -1291,10 +1311,15 @@
           );
         }
 
-        const imgRenderStyle =
-          artStyle === "pixel"
-            ? { imageRendering: "pixelated" }
-            : { imageRendering: "-webkit-optimize-contrast" };
+        // Shimmer-free crisp rendering: both 768px original AND 6x-preupscaled 768px pixel master scale cleanly with smooth auto!
+        const imgRenderStyle = { imageRendering: "auto" };
+
+        const curContainerX = patrol ? renderXYRef.current.x : effectivePos.x;
+        const curContainerY = patrol ? renderXYRef.current.y : effectivePos.y;
+        if (!patrol) {
+          renderXYRef.current.x = effectivePos.x;
+          renderXYRef.current.y = effectivePos.y;
+        }
 
         return h(
           React.Fragment,
@@ -1307,8 +1332,10 @@
               onMouseLeave: () => setHovered(false),
               style: {
                 position: "fixed",
-                left: effectivePos.x + "px",
-                top: effectivePos.y + "px",
+                left: 0,
+                top: 0,
+                transform: `translate3d(${curContainerX.toFixed(2)}px, ${curContainerY.toFixed(2)}px, 0)`,
+                willChange: "transform",
                 zIndex: 9100,
                 userSelect: "none",
                 touchAction: "none",
@@ -1411,7 +1438,7 @@
                       onClick: () => switchArtStyle("pixel"),
                       style: artStyle === "pixel" ? { fontWeight: 700, color: "#6D28D9" } : undefined,
                     },
-                    (artStyle === "pixel" ? "● " : "○ ") + "👾 HD 像素体素风（192px 点阵）"
+                    (artStyle === "pixel" ? "● " : "○ ") + "👾 HD 像素体素风（无锯齿超清点阵）"
                   ),
                   h("div", { style: { borderTop: "1px dashed rgba(139,92,246,0.2)", margin: "4px 0" } }),
                   h(

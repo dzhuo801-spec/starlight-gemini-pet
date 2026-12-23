@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
 """
-Starlight Gemini Pet v3.1 — Native Transparent Antigravity-Tracked Floating Pet
-Supports ALL THREE placements requested by the user:
-  - 图2位置 (anchor="corner_br"):    Flush bottom-right corner of the Antigravity window (like Fumo / Neko HUD)
-  - 图3位置 (anchor="composer_top"): Perched directly above Antigravity's chat input composer box
-  - 自由位置 (anchor="free"):         Anywhere on screen, freely draggable
-  - 图4位置:                         Inline inside Antigravity conversation / sidebar (live-synced via pet_state.json)
+Starlight Gemini Pet v5.5 — Native Transparent Antigravity-Tracked Floating Pet
+Supports ALL placement modes seamlessly:
+  - 窗口右下角 (anchor="corner_br"):    Flush bottom-right corner of the Antigravity window
+  - 输入框上方 (anchor="composer_top"): Perched directly above Antigravity's chat input composer box
+  - 自由拖拽 (anchor="free"):           Anywhere on screen, freely draggable with zero snapback
+  - 对话内嵌 / 侧边栏:                  Full interactive card (live-synced via pet_state.json)
 
-Zero third-party dependencies (stock Python 3 tkinter + ctypes Win32 + pre-rendered pose & 8-outfit PNGs).
-Single-instance PID lock + 250ms live bidirectional sync with ~/.gemini/config/starlight-gemini-pet-data/pet_state.json.
+Zero third-party dependencies (stock Python 3 + Win32 GDI+ 8-bit anti-aliased UpdateLayeredWindow at 60 FPS).
+Single-instance PID lock + timestamp-safe live bidirectional sync with ~/.gemini/config/starlight-gemini-pet-data/pet_state.json.
 """
 import ctypes
 import ctypes.wintypes as wt
@@ -266,7 +266,7 @@ JOBS = [
 
 DEFAULT_FLOATING = {
     "enabled": True,
-    "anchor": "corner_br",     # "corner_br" (图2右下角) | "composer_top" (图3输入框上方) | "free" (自由拖拽)
+    "anchor": "corner_br",     # "corner_br" (窗口右下角) | "composer_top" (输入框上方) | "free" (自由拖拽)
     "size": 175,
     "alpha": 1.0,
     "followAntigravity": True,
@@ -290,6 +290,7 @@ def default_state():
         "displayMode": "full",
         "layout": {"scale": 100, "posX": 50, "posY": 0, "corner": "center", "opacity": 100},
         "floating": dict(DEFAULT_FLOATING),
+        "fieldTimestamps": {"spriteStyle": 0, "outfit": 0, "floating": 0},
         "stats": {"pats": 0, "pokes": 0, "feeds": 0, "maxCombo": 0, "focusMins": 0, "jobsDone": 0, "coinsEarned": 120},
     }
 
@@ -306,6 +307,11 @@ def load_global_state():
                 if isinstance(data.get("floating"), dict):
                     fl.update(data["floating"])
                 st["floating"] = fl
+                ft = {"spriteStyle": 0, "outfit": 0, "floating": 0}
+                if isinstance(data.get("fieldTimestamps"), dict):
+                    for k in ("spriteStyle", "outfit", "floating"):
+                        ft[k] = int(data["fieldTimestamps"].get(k) or 0)
+                st["fieldTimestamps"] = ft
                 inv = dict(default_state()["inventory"])
                 if isinstance(data.get("inventory"), dict):
                     inv.update(data["inventory"])
@@ -549,7 +555,7 @@ def call_configured_llm(user_text, pet_state):
     model = str(cfg.get("model") or "deepseek-chat").strip()
     is_local = cfg.get("provider") == "ollama" or base_url.startswith(("http://127.0.0.1", "http://localhost"))
     if not api_key and not is_local:
-        return (False, "还没检测到环境变量或手动 API Key 哦！请在图4内嵌/侧栏面板点「💬 聊天 → 🔑 API 设置」选择环境变量或填入 Key ✨", None)
+        return (False, "还没检测到环境变量或手动 API Key 哦！请在对话内嵌/侧边栏面板点「💬 聊天 → 🔑 API 设置」选择环境变量或填入 Key ✨", None)
 
     hist = None
     try:
@@ -803,6 +809,7 @@ class Win32GdipLayeredRenderer:
         self.w = 0
         self.h = 0
         self.images = {}       # path -> GpBitmap*
+        self.scaled_images = {}  # (path, size) -> pre-scaled GpBitmap* for 60fps zero-lag blitting!
         self.font_family = None
         self.font_bubble = None
         self.font_fx = None
@@ -922,7 +929,67 @@ class Win32GdipLayeredRenderer:
             return img
         return None
 
+    def get_composed_sprite(self, sprite_path, outfit_path, size, is_sleep=False):
+        """Pre-scale & pre-composite (sprite + outfit) ONCE with HighQualityBicubic -> 1 fast blit per 60fps frame (~4ms even at 420px!)."""
+        if not self.ok or not sprite_path:
+            return None
+        sz = max(32, int(round(size)))
+        key = (sprite_path, outfit_path or "", sz, bool(is_sleep))
+        if key in self.scaled_images:
+            return self.scaled_images[key]
+        sp_src = self.load_image(sprite_path)
+        if not sp_src:
+            return None
+        out_src = self.load_image(outfit_path) if outfit_path else None
+        gp = self.gdiplus
+        dst = ctypes.c_void_p()
+        if gp.GdipCreateBitmapFromScan0(sz, sz, 0, self.PIXEL_FORMAT_32BPP_PARGB, None, ctypes.byref(dst)) != 0 or not dst.value:
+            return sp_src
+        g = ctypes.c_void_p()
+        if gp.GdipGetImageGraphicsContext(dst, ctypes.byref(g)) == 0:
+            try:
+                gp.GdipGraphicsClear(g, ctypes.c_uint32(0))
+                gp.GdipSetSmoothingMode(g, 4)
+                gp.GdipSetPixelOffsetMode(g, 4)
+                # HighQualityBicubic ONCE onto exact target size (sharp for BOTH 768px original AND 6x-preupscaled 768px pixel!)
+                gp.GdipSetInterpolationMode(g, 7)
+                gp.GdipDrawImageRect(g, sp_src, ctypes.c_float(0.0), ctypes.c_float(0.0), ctypes.c_float(sz), ctypes.c_float(sz))
+                if out_src:
+                    if is_sleep:
+                        gp.GdipTranslateWorldTransform(g, ctypes.c_float(sz * 0.512), ctypes.c_float(sz * 0.59), 0)
+                        gp.GdipRotateWorldTransform(g, ctypes.c_float(-11.0), 0)
+                        gp.GdipScaleWorldTransform(g, ctypes.c_float(0.92), ctypes.c_float(0.92), 0)
+                        gp.GdipDrawImageRect(g, out_src, ctypes.c_float(-sz / 2.0), ctypes.c_float(-sz / 2.0), ctypes.c_float(sz), ctypes.c_float(sz))
+                        gp.GdipResetWorldTransform(g)
+                    else:
+                        gp.GdipDrawImageRect(g, out_src, ctypes.c_float(0.0), ctypes.c_float(0.0), ctypes.c_float(sz), ctypes.c_float(sz))
+            finally:
+                gp.GdipDeleteGraphics(g)
+            if len(self.scaled_images) > 48:
+                for old_bmp in self.scaled_images.values():
+                    try:
+                        gp.GdipDisposeImage(old_bmp)
+                    except Exception:
+                        pass
+                self.scaled_images.clear()
+            self.scaled_images[key] = dst
+            return dst
+        try:
+            gp.GdipDisposeImage(dst)
+        except Exception:
+            pass
+        return sp_src
+
+    def get_scaled_image(self, path, size):
+        return self.get_composed_sprite(path, "", size, False)
+
     def clear_image_cache(self):
+        for img in self.scaled_images.values():
+            try:
+                self.gdiplus.GdipDisposeImage(img)
+            except Exception:
+                pass
+        self.scaled_images.clear()
         for img in self.images.values():
             try:
                 self.gdiplus.GdipDisposeImage(img)
@@ -966,10 +1033,10 @@ class Win32GdipLayeredRenderer:
                 gp.GdipFillEllipse(g, sh_brush, ctypes.c_float(cx - sh_w / 2.0), ctypes.c_float(sy - sh_h * 0.72), ctypes.c_float(sh_w), ctypes.c_float(sh_h))
                 gp.GdipDeleteBrush(sh_brush)
 
-            # 2. Sprite + Outfit with true pivot transform (facing flip, rotation tilt, squash & stretch!)
-            gp.GdipSetInterpolationMode(g, 5 if is_pixel else 7)  # 5=NearestNeighbor, 7=HighQualityBicubic
-            sp_img = self.load_image(sprite_path)
-            if sp_img:
+            # 2. Pre-composited (Sprite + Outfit) single fast Bilinear blit (already HQBicubic-scaled to exact size!)
+            gp.GdipSetInterpolationMode(g, 3)  # Bilinear on 1:1 pre-scaled bitmap -> ~4ms/frame even at 420px!
+            comp_img = self.get_composed_sprite(sprite_path, outfit_path, size, is_sleep)
+            if comp_img:
                 gp.GdipTranslateWorldTransform(g, ctypes.c_float(cx), ctypes.c_float(sy - jump_y), 0)
                 if abs(rot_deg) > 0.05:
                     gp.GdipRotateWorldTransform(g, ctypes.c_float(rot_deg), 0)
@@ -977,14 +1044,7 @@ class Win32GdipLayeredRenderer:
                 sy_eff = float(scale_y)
                 if abs(sx_eff - 1.0) > 0.002 or abs(sy_eff - 1.0) > 0.002:
                     gp.GdipScaleWorldTransform(g, ctypes.c_float(sx_eff), ctypes.c_float(sy_eff), 0)
-                gp.GdipDrawImageRect(g, sp_img, ctypes.c_float(-size / 2.0), ctypes.c_float(-size), ctypes.c_float(size), ctypes.c_float(size))
-                out_img = self.load_image(outfit_path) if outfit_path else None
-                if out_img:
-                    if is_sleep:
-                        gp.GdipTranslateWorldTransform(g, ctypes.c_float(size * 0.012), ctypes.c_float(size * 0.09), 0)
-                        gp.GdipRotateWorldTransform(g, ctypes.c_float(-11.0), 0)
-                        gp.GdipScaleWorldTransform(g, ctypes.c_float(0.92), ctypes.c_float(0.92), 0)
-                    gp.GdipDrawImageRect(g, out_img, ctypes.c_float(-size / 2.0), ctypes.c_float(-size), ctypes.c_float(size), ctypes.c_float(size))
+                gp.GdipDrawImageRect(g, comp_img, ctypes.c_float(-size / 2.0), ctypes.c_float(-size), ctypes.c_float(size), ctypes.c_float(size))
                 gp.GdipResetWorldTransform(g)
 
             # 3. Floating Expressive Particles (hearts / stars / music notes / footprints!)
@@ -1343,8 +1403,15 @@ class FloatingGeminiPet:
         self.active_job = None  # dict(name, remaining, coins, xp)
         self.last_sec_tick = time.time()
         self.last_sync_check = 0.0
-        self.last_frame_ts = time.time()
+        self.last_frame_ts = time.perf_counter()
         self.last_ag_info = None
+        ft_init = self.st.get("fieldTimestamps") or {}
+        self.local_float_ts = int(ft_init.get("floating") or 0)
+        self.local_style_ts = int(ft_init.get("spriteStyle") or 0)
+        self.base_x = 100
+        self.base_y = 100
+        self.cached_bounds = (0, 0, 1920, 1080)
+        self.last_geom_size = (0, 0)
         self.next_proactive_at = time.time() + random.uniform(35, 55)
         self.pending_prompt_until = 0.0
         self.sulking = bool(self.st.get("sulking", False))
@@ -1406,7 +1473,7 @@ class FloatingGeminiPet:
         self.canvas.bind("<Button-3>", self.on_right_click)
         self.canvas.bind("<MouseWheel>", self.on_wheel)
 
-        anchor_label = {"corner_br": "图2 · 窗口右下角", "composer_top": "图3 · 输入框上方", "free": "自由桌面位"}.get(self.anchor, "挂件位")
+        anchor_label = {"corner_br": "窗口右下角", "composer_top": "输入框上方", "free": "自由桌面位"}.get(self.anchor, "挂件位")
         self.say(f"Lv.{self.st['level']} 报到（{anchor_label}）✨ 右键切换位置 / 滚轮调大小", 4200)
         self.tick()
         try:
@@ -1456,13 +1523,13 @@ class FloatingGeminiPet:
 
     def load_assets(self, size):
         if self.use_gdip:
-            # Preload crisp full-res _hi.png sprites & outfits into GDI+ cache (true 8-bit anti-aliased!)
+            # Preload & pre-scale crisp 768px _hi.png sprites & outfits into GDI+ cache (60fps zero-lag!)
             for name in ["idle", "pat", "poke", "eat", "sleep", "cheer"]:
-                self.gdip.load_image(self._hi_sprite_path(name))
+                self.gdip.get_scaled_image(self._hi_sprite_path(name), size)
             for oid in ["berry", "crown", "witch", "headphones", "foxmask", "halo", "goggles"]:
                 p = self._hi_outfit_path(oid)
                 if p:
-                    self.gdip.load_image(p)
+                    self.gdip.get_scaled_image(p, size)
             return
         s_dir = SPRITE_PIXEL_DIR if self.sprite_style == "pixel" else SPRITE_DIR
         o_dir = OUTFIT_PIXEL_DIR if self.sprite_style == "pixel" else OUTFIT_DIR
@@ -1553,9 +1620,14 @@ class FloatingGeminiPet:
         self.jump_vy = 140.0
         self.spawn_particles(["✨", "⭐", "💫"], count=6, rgb=0x7C3AED)
         if persist:
-            self.st = save_global_state(lambda s: s.__setitem__("spriteStyle", st_val))
+            ts = int(time.time() * 1000)
+            self.local_style_ts = ts
+            def _save_style(s):
+                s["spriteStyle"] = st_val
+                s.setdefault("fieldTimestamps", {})["spriteStyle"] = ts
+            self.st = save_global_state(_save_style)
             self.last_mtime = os.path.getmtime(STATE_FILE)
-        self.say("已切换为【👾 HD 像素体素风】✨" if st_val == "pixel" else "已切换为【✨ 2K 无锯齿高清原版】✨", 2800)
+        self.say("已切换为【👾 HD 像素体素风】超清无锯齿点阵 ✨" if st_val == "pixel" else "已切换为【✨ 2K 高清原版】超清零白边立绘 ✨", 2800)
 
     def refresh_outfit_visual(self):
         if self.use_gdip:
@@ -1588,13 +1660,19 @@ class FloatingGeminiPet:
         # Strictly above her fox ears & ahoge, NEVER overlaps the sprite or clips at top!
         return self.bubble_headroom() - 8
 
-    def apply_geometry(self):
+    def apply_geometry(self, force_tk=False):
         w = self.win_width()
         h = self.win_height()
-        self.root.geometry(f"{w}x{h}+{int(self.win_x)}+{int(self.win_y)}")
-        self.canvas.config(width=w, height=h)
         if self.use_gdip:
+            # Only call Tk geometry when window DIMENSIONS change (UpdateLayeredWindow moves pt_dst atomically at 60fps!)
+            if force_tk or self.last_geom_size != (w, h):
+                self.last_geom_size = (w, h)
+                self.root.geometry(f"{w}x{h}+{int(self.win_x)}+{int(self.win_y)}")
+                self.canvas.config(width=w, height=h)
             self.render_gdip_frame()
+        else:
+            self.root.geometry(f"{w}x{h}+{int(self.win_x)}+{int(self.win_y)}")
+            self.canvas.config(width=w, height=h)
 
     def reposition_for_anchor(self, force=False):
         if self.dragging:
@@ -1671,11 +1749,12 @@ class FloatingGeminiPet:
 
         nx = max(vx, min(vx + vw - w, nx))
         ny = max(vy, min(vy + vh - h, ny))
-        if self.patrol_mode and not self.sleeping:
-            nx = max(vx, min(vx + vw - w, int(nx + self.patrol_offset)))
-        if force or abs(nx - self.win_x) >= 2 or abs(ny - self.win_y) >= 2:
-            self.win_x, self.win_y = nx, ny
-            self.apply_geometry()
+        self.cached_bounds = (vx, vy, vw, vh)
+        self.base_x, self.base_y = nx, ny
+        eff_x = max(vx, min(vx + vw - w, int(round(nx + self.patrol_offset)))) if (self.patrol_mode and not self.sleeping) else nx
+        if force or abs(eff_x - self.win_x) >= 2 or abs(ny - self.win_y) >= 2:
+            self.win_x, self.win_y = eff_x, ny
+            self.apply_geometry(force_tk=force)
 
     def set_size(self, new_size, persist=True):
         snapped = self._snap_size(new_size)
@@ -1693,23 +1772,34 @@ class FloatingGeminiPet:
             self.canvas.itemconfig(self.bubble_txt, width=self.win_width() - 26)
         self.refresh_outfit_visual()
         if persist:
-            self.st = save_global_state(lambda s: s.setdefault("floating", dict(DEFAULT_FLOATING)).update({"size": snapped}))
+            ts = int(time.time() * 1000)
+            self.local_float_ts = ts
+            def _save_sz(s):
+                s.setdefault("floating", dict(DEFAULT_FLOATING)).update({"size": snapped})
+                s.setdefault("fieldTimestamps", {})["floating"] = ts
+            self.st = save_global_state(_save_sz)
             self.last_mtime = os.path.getmtime(STATE_FILE)
         self.reposition_for_anchor(force=True)
 
     def set_anchor(self, anchor):
         self.anchor = anchor
-        self.st = save_global_state(lambda s: s.setdefault("floating", dict(DEFAULT_FLOATING)).update({
-            "enabled": True,
-            "anchor": anchor,
-            "freeX": self.win_x if anchor == "free" else s.get("floating", {}).get("freeX"),
-            "freeY": self.win_y if anchor == "free" else s.get("floating", {}).get("freeY"),
-        }))
+        self.patrol_offset = 0.0
+        ts = int(time.time() * 1000)
+        self.local_float_ts = ts
+        def _save_anc(s):
+            s.setdefault("floating", dict(DEFAULT_FLOATING)).update({
+                "enabled": True,
+                "anchor": anchor,
+                "freeX": self.win_x if anchor == "free" else s.get("floating", {}).get("freeX"),
+                "freeY": self.win_y if anchor == "free" else s.get("floating", {}).get("freeY"),
+            })
+            s.setdefault("fieldTimestamps", {})["floating"] = ts
+        self.st = save_global_state(_save_anc)
         self.last_mtime = os.path.getmtime(STATE_FILE)
         self.reposition_for_anchor(force=True)
         names = {
-            "corner_br": "已停靠到【图2 · Antigravity 右下角】↘✨",
-            "composer_top": "已停靠到【图3 · 聊天输入框正上方】💬✨ 可直接拖拽微调左右高度！",
+            "corner_br": "已停靠到【窗口右下角】↘✨",
+            "composer_top": "已停靠到【聊天输入框正上方】💬✨ 可直接拖拽微调左右高度！",
             "free": "已切换为【自由拖拽模式】✨ 拖到任意位置都会自动记住~",
         }
         self.say(names.get(anchor, "位置已更新 ✨"), 4000)
@@ -1798,6 +1888,10 @@ class FloatingGeminiPet:
     def on_down(self, e):
         self.dragging = True
         self.drag_moved = False
+        # Absorb any active patrol offset seamlessly so grabbing mid-patrol NEVER jumps on release!
+        if self.patrol_offset != 0.0:
+            self.base_x = self.win_x
+            self.patrol_offset = 0.0
         self.drag_sx = e.x_root
         self.drag_sy = e.y_root
         self.win_sx = self.win_x
@@ -1806,38 +1900,46 @@ class FloatingGeminiPet:
     def on_drag(self, e):
         dx = e.x_root - self.drag_sx
         dy = e.y_root - self.drag_sy
-        if abs(dx) > 5 or abs(dy) > 5:
+        if abs(dx) > 4 or abs(dy) > 4:
             self.drag_moved = True
-            self.win_x = self.win_sx + dx
-            self.win_y = self.win_sy + dy
-            self.apply_geometry()
+            self.win_x = int(self.win_sx + dx)
+            self.win_y = int(self.win_sy + dy)
+            self.base_x = self.win_x
+            self.base_y = self.win_y
+            self.apply_geometry(force_tk=False)
 
     def on_up(self, e):
         self.dragging = False
         if self.drag_moved:
-            # Persist relative offset for the active anchor so she stays right where user put her!
+            # Persist exact position + stamp fieldTimestamps.floating so NO stale tab/poll can EVER yank her back!
+            self.patrol_offset = 0.0
+            self.base_x = int(self.win_x)
+            self.base_y = int(self.win_y)
             ag = find_antigravity_window()
             h = self.win_height()
+            w = self.win_width()
+            ts = int(time.time() * 1000)
+            self.local_float_ts = ts
             def _save_pos(s):
                 fl = s.setdefault("floating", dict(DEFAULT_FLOATING))
-                w = self.win_width()
                 if self.anchor == "corner_br" and ag is not None:
                     _, (al, at, ar, ab), sc, _, _ = ag
                     pad_r = (w - self.size) / 2.0
-                    fl["brOffsetX"] = round((ar - self.size - pad_r - self.win_x) / sc, 1)
-                    fl["brOffsetY"] = round((ab - h - self.win_y) / sc, 1)
+                    fl["brOffsetX"] = round((ar - self.size - pad_r - self.win_x) / sc, 2)
+                    fl["brOffsetY"] = round((ab - h - self.win_y) / sc, 2)
                 elif self.anchor == "composer_top" and ag is not None:
                     _, (al, at, ar, ab), sc, _, _ = ag
                     center_x = (al + ar) / 2.0
-                    fl["composerOffsetX"] = round((self.win_x + w / 2.0 - center_x) / sc, 1)
-                    fl["composerOffsetY"] = round((ab - h - self.win_y) / sc, 1)
+                    fl["composerOffsetX"] = round((self.win_x + w / 2.0 - center_x) / sc, 2)
+                    fl["composerOffsetY"] = round((ab - h - self.win_y) / sc, 2)
                 else:
                     fl["anchor"] = "free"
                     fl["freeX"] = int(self.win_x)
                     fl["freeY"] = int(self.win_y)
+                s.setdefault("fieldTimestamps", {})["floating"] = ts
             self.st = save_global_state(_save_pos)
             self.last_mtime = os.path.getmtime(STATE_FILE)
-            self.say("新位置已记住 ✨", 2400)
+            self.say("新位置已牢牢记住 ✨", 2400)
             return
 
         self.sleeping = False
@@ -2161,8 +2263,8 @@ class FloatingGeminiPet:
         m.add_separator()
 
         # 3-position quick switch
-        m.add_command(label=f"{'● ' if self.anchor == 'corner_br' else '   '}📍 图2 · Antigravity 窗口右下角", command=lambda: self.set_anchor("corner_br"))
-        m.add_command(label=f"{'● ' if self.anchor == 'composer_top' else '   '}💬 图3 · 聊天输入框正上方", command=lambda: self.set_anchor("composer_top"))
+        m.add_command(label=f"{'● ' if self.anchor == 'corner_br' else '   '}📍 窗口右下角", command=lambda: self.set_anchor("corner_br"))
+        m.add_command(label=f"{'● ' if self.anchor == 'composer_top' else '   '}💬 聊天输入框正上方", command=lambda: self.set_anchor("composer_top"))
         m.add_command(label=f"{'● ' if self.anchor == 'free' else '   '}🔓 自由拖拽位置", command=lambda: self.set_anchor("free"))
         m.add_separator()
 
@@ -2242,22 +2344,28 @@ class FloatingGeminiPet:
             fresh = load_global_state()
             self.st = fresh
             fl = fresh.get("floating", DEFAULT_FLOATING)
+            ft = fresh.get("fieldTimestamps") or {}
+            disk_float_ts = int(ft.get("floating") or 0)
+            disk_style_ts = int(ft.get("spriteStyle") or 0)
             if fl.get("enabled") is False:
                 self.root.destroy()
                 return
-            new_anchor = fl.get("anchor", "corner_br")
-            if new_anchor != self.anchor:
-                self.anchor = new_anchor
-                self.reposition_for_anchor(force=True)
-            new_size = self._snap_size(fl.get("size", self.size))
-            if new_size != self.size:
-                self.set_size(new_size, persist=False)
-            new_alpha = max(0.45, min(1.0, float(fl.get("alpha", 1.0))))
-            if abs(new_alpha - self.alpha) > 0.01:
-                self.alpha = new_alpha
-                if not self.use_gdip:
-                    self.root.wm_attributes("-alpha", self.alpha)
-            self.follow_ag = bool(fl.get("followAntigravity", True))
+            # Only apply external floating anchor/size/alpha/offset changes if newer than our local drag!
+            if disk_float_ts >= self.local_float_ts:
+                self.local_float_ts = disk_float_ts
+                new_anchor = fl.get("anchor", "corner_br")
+                if new_anchor != self.anchor:
+                    self.anchor = new_anchor
+                    self.reposition_for_anchor(force=True)
+                new_size = self._snap_size(fl.get("size", self.size))
+                if new_size != self.size:
+                    self.set_size(new_size, persist=False)
+                new_alpha = max(0.45, min(1.0, float(fl.get("alpha", 1.0))))
+                if abs(new_alpha - self.alpha) > 0.01:
+                    self.alpha = new_alpha
+                    if not self.use_gdip:
+                        self.root.wm_attributes("-alpha", self.alpha)
+                self.follow_ag = bool(fl.get("followAntigravity", True))
             self.sulking = bool(fresh.get("sulking", False))
             qr_ts = int(fresh.get("lastQuickReplyTs", 0))
             if qr_ts > self.last_quick_reply_ts:
@@ -2269,20 +2377,23 @@ class FloatingGeminiPet:
                     self.set_pose("pat", 2.8)
                     self.say(snip, 4600)
             new_style = "pixel" if fresh.get("spriteStyle") == "pixel" else "original"
-            if new_style != self.sprite_style:
+            if new_style != self.sprite_style and disk_style_ts >= self.local_style_ts:
+                self.local_style_ts = disk_style_ts
                 self.set_sprite_style(new_style, persist=False)
             new_outfit = fresh.get("outfit", "classic")
             if new_outfit != self.outfit:
                 self.outfit = new_outfit
                 self.refresh_outfit_visual()
-            self.reposition_for_anchor(force=False)
+            if disk_float_ts >= self.local_float_ts and not self.dragging:
+                self.reposition_for_anchor(force=False)
         except Exception:
             pass
 
     def tick(self):
         now = time.time()
-        dt = max(0.008, min(0.06, now - self.last_frame_ts))
-        self.last_frame_ts = now
+        perf_now = time.perf_counter()
+        dt = max(0.004, min(0.05, perf_now - self.last_frame_ts))
+        self.last_frame_ts = perf_now
 
         if self.pose_until > 0 and now >= self.pose_until:
             self.set_pose("sleep" if self.sleeping else ("poke" if self.sulking else ("cheer" if self.active_job else "idle")), 0)
@@ -2404,7 +2515,10 @@ class FloatingGeminiPet:
                 if self.patrol_step_fx >= 0.65:
                     self.patrol_step_fx = 0.0
                     self.spawn_particles(["✦", "·"], count=1, rgb=0x8B5CF6, spread_x=16, spread_y=6, base_y_ratio=0.06)
-                self.reposition_for_anchor(force=False)
+                vx, _vy, vw, _vh = self.cached_bounds
+                self.win_x = max(vx, min(vx + vw - self.win_width(), int(round(self.base_x + self.patrol_offset))))
+                if not self.use_gdip:
+                    self.apply_geometry()
             elif self.patrol_state == "hop_skip":
                 speed = 118.0
                 self.patrol_offset += self.patrol_dir * speed * dt
@@ -2425,7 +2539,10 @@ class FloatingGeminiPet:
                 if self.patrol_step_fx >= 0.42:
                     self.patrol_step_fx = 0.0
                     self.spawn_particles(["✨", "★"], count=1, rgb=0xD97706, spread_x=18, spread_y=8, base_y_ratio=0.10)
-                self.reposition_for_anchor(force=False)
+                vx, _vy, vw, _vh = self.cached_bounds
+                self.win_x = max(vx, min(vx + vw - self.win_width(), int(round(self.base_x + self.patrol_offset))))
+                if not self.use_gdip:
+                    self.apply_geometry()
             elif self.patrol_state == "look_around":
                 rem = self.patrol_state_until - now
                 self.facing = -1.0 if (int(rem * 1.1) % 2 == 0) else 1.0
@@ -2476,11 +2593,12 @@ class FloatingGeminiPet:
             self.canvas.coords(self.img_item, cx, cy)
             self.canvas.coords(self.outfit_item, cx, cy)
 
-        # 250ms live disk sync + Antigravity window tracking
-        if now - self.last_sync_check >= 0.25:
+        # 300ms live disk sync + Antigravity window tracking (NEVER slows down 60fps patrol frames!)
+        if now - self.last_sync_check >= 0.30:
             self.last_sync_check = now
             self.sync_from_disk()
-            self.reposition_for_anchor(force=False)
+            if not self.dragging:
+                self.reposition_for_anchor(force=False)
 
         # 1s job timer, proactive speech & sulking check
         if now - self.last_sec_tick >= 1.0:
@@ -2548,7 +2666,8 @@ class FloatingGeminiPet:
                     self.st = save_global_state(lambda s: s.update({"mood": max(0.0, float(s.get("mood", 60)) - 0.15)}))
                     self.last_mtime = os.path.getmtime(STATE_FILE)
 
-        self.root.after(32, self.tick)
+        # 16ms (~60 FPS) butter-smooth animation & patrol loop!
+        self.root.after(16, self.tick)
 
 
 def find_chromium_app_exe():

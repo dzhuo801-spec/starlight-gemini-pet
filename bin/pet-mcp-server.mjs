@@ -4,10 +4,10 @@
  * Key features:
  * 1. Global workspace-independent persistence at ~/.gemini/config/starlight-gemini-pet-data/pet_state.json
  *    with atomic writes and anti-regression merge protection (never loses level across workspaces!)
- * 2. Three placement modes (all selectable & combinable simultaneously):
- *    - 图2 窗口右下角 (anchor="corner_br"):    Native transparent overlay locked to Antigravity's bottom-right corner
- *    - 图3 输入框上方 (anchor="composer_top"): Native transparent overlay perched directly above the chat input box
- *    - 图4 镶嵌工作区/对话内 (open_pet_inline) & 侧边栏 (open_pet): Full interactive card with centered stage
+ * 2. Multiple placement modes (all selectable & combinable simultaneously):
+ *    - 窗口右下角 (anchor="corner_br"):    Native transparent overlay locked to Antigravity's bottom-right corner
+ *    - 输入框上方 (anchor="composer_top"): Native transparent overlay perched directly above the chat input box
+ *    - 对话内嵌 (open_pet_inline) & 侧边栏 (open_pet): Full interactive card with centered stage
  * 3. Full economy (Star Coins), Market Shop, 8 Outfits (synced live to floating pet!), 8 Foods, Jobs & Toys.
  */
 import fs from "node:fs";
@@ -41,7 +41,7 @@ const APP_HTML_PATH = process.env.GEMINI_PET_APP_HTML || path.join(PLUGIN_ROOT, 
 function defaultFloating() {
   return {
     enabled: true,
-    anchor: "corner_br",      // "corner_br" (图2右下角) | "composer_top" (图3输入框上方) | "free" (自由拖拽)
+    anchor: "corner_br",      // "corner_br" (窗口右下角) | "composer_top" (输入框上方) | "free" (自由拖拽)
     size: 175,
     alpha: 1.0,
     followAntigravity: true,
@@ -91,6 +91,11 @@ function defaultState() {
       opacity: 100
     },
     floating: defaultFloating(),
+    fieldTimestamps: {
+      spriteStyle: 0,
+      outfit: 0,
+      floating: 0
+    },
     stats: {
       pats: 0,
       pokes: 0,
@@ -129,6 +134,11 @@ function normalizeState(raw) {
     inventory: { ...def.inventory, ...(raw.inventory || {}) },
     layout: lay,
     floating: { ...def.floating, ...(raw.floating || {}) },
+    fieldTimestamps: {
+      spriteStyle: Number(raw.fieldTimestamps?.spriteStyle || 0),
+      outfit: Number(raw.fieldTimestamps?.outfit || 0),
+      floating: Number(raw.fieldTimestamps?.floating || 0)
+    },
     stats: { ...def.stats, ...(raw.stats || {}) }
   };
 }
@@ -151,7 +161,11 @@ function totalProgressScore(s) {
 function writeState(incoming, forceReset = false, allowDisableFloating = false) {
   ensureDataDir();
   const prev = readState();
-  const next = normalizeState(incoming);
+  const isPassive = Boolean(incoming && incoming._passive);
+  const cleanedIncoming = incoming && typeof incoming === "object" ? { ...incoming } : incoming;
+  if (cleanedIncoming && typeof cleanedIncoming === "object") delete cleanedIncoming._passive;
+  const next = normalizeState(cleanedIncoming);
+  const now = Date.now();
 
   // Anti-regression guard: never let an unhydrated fresh default (Lv.1, 0 interactions) overwrite real progress!
   if (!forceReset) {
@@ -161,6 +175,36 @@ function writeState(incoming, forceReset = false, allowDisableFloating = false) 
     if (prevScore > 1050 && looksLikeFreshDefault && nextScore < prevScore) {
       return prev;
     }
+
+    // Per-field timestamp merge: passive background ticks or stale tabs NEVER revert spriteStyle, outfit, or floating drag position!
+    const prevTs = prev.fieldTimestamps || { spriteStyle: 0, outfit: 0, floating: 0 };
+    const incTs = next.fieldTimestamps || { spriteStyle: 0, outfit: 0, floating: 0 };
+
+    if (isPassive || incTs.spriteStyle < prevTs.spriteStyle) {
+      next.spriteStyle = prev.spriteStyle;
+      next.fieldTimestamps.spriteStyle = prevTs.spriteStyle;
+    } else if (next.spriteStyle !== prev.spriteStyle) {
+      next.fieldTimestamps.spriteStyle = Math.max(now, incTs.spriteStyle);
+    } else {
+      next.fieldTimestamps.spriteStyle = Math.max(prevTs.spriteStyle, incTs.spriteStyle);
+    }
+
+    if (isPassive || incTs.outfit < prevTs.outfit) {
+      next.outfit = prev.outfit;
+      next.fieldTimestamps.outfit = prevTs.outfit;
+    } else if (next.outfit !== prev.outfit) {
+      next.fieldTimestamps.outfit = Math.max(now, incTs.outfit);
+    } else {
+      next.fieldTimestamps.outfit = Math.max(prevTs.outfit, incTs.outfit);
+    }
+
+    if (isPassive || (!allowDisableFloating && incTs.floating < prevTs.floating)) {
+      next.floating = { ...prev.floating };
+      next.fieldTimestamps.floating = prevTs.floating;
+    } else {
+      next.fieldTimestamps.floating = Math.max(prevTs.floating, incTs.floating, allowDisableFloating ? now : 0);
+    }
+
     // CRITICAL anti-disappearance guard: switching conversations can mount/flush an older inline card
     // with stale floating.enabled=false. Never allow routine saveState() to kill an active floating pet!
     if (!allowDisableFloating && prev.floating?.enabled === true && next.floating?.enabled === false) {
@@ -182,7 +226,7 @@ function writeState(incoming, forceReset = false, allowDisableFloating = false) 
     next.stats.coinsEarned = Math.max(prev.stats.coinsEarned, next.stats.coinsEarned);
   }
 
-  next.updatedAt = Date.now();
+  next.updatedAt = now;
   const tmpFile = `${STATE_FILE}.${process.pid}.tmp`;
   fs.writeFileSync(tmpFile, JSON.stringify(next, null, 2), "utf8");
   fs.renameSync(tmpFile, STATE_FILE);
@@ -203,10 +247,14 @@ function controlFloatingDesktopPet(opts = {}) {
   if (typeof opts.composerOffsetX === "number") nextFl.composerOffsetX = opts.composerOffsetX;
   if (typeof opts.composerOffsetY === "number") nextFl.composerOffsetY = opts.composerOffsetY;
 
-  const saved = writeState({ ...cur, floating: nextFl }, false, true);
+  const saved = writeState({
+    ...cur,
+    floating: nextFl,
+    fieldTimestamps: { ...(cur.fieldTimestamps || {}), floating: Date.now() }
+  }, false, true);
 
   if (nextFl.enabled === false) {
-    return { ok: true, enabled: false, anchor: nextFl.anchor, state: saved, message: "已隐藏透明悬浮挂件（图4工作区/对话内嵌版仍随时可用）。" };
+    return { ok: true, enabled: false, anchor: nextFl.anchor, state: saved, message: "已隐藏透明悬浮挂件（对话内嵌与侧边栏面板仍随时可用）。" };
   }
 
   const scriptPath = path.join(PLUGIN_ROOT, "bin", "floating-pet.pyw");
@@ -222,8 +270,8 @@ function controlFloatingDesktopPet(opts = {}) {
     });
     child.unref();
     const labelMap = {
-      corner_br: "图2 · Antigravity 窗口右下角",
-      composer_top: "图3 · 聊天输入框正上方",
+      corner_br: "窗口右下角",
+      composer_top: "聊天输入框正上方",
       free: "自由桌面位置"
     };
     return {
@@ -277,12 +325,12 @@ const TOOLS = [
   },
   {
     name: "open_pet_corner",
-    title: "Gemini 娘小宠物（图2 · 右下角 / 图3 · 输入框上方）",
-    description: "Move/launch the transparent Antigravity-tracked floating Gemini-chan pet to either Antigravity's bottom-right corner (corner_br, 图2位置) or directly above the chat input box (composer_top, 图3位置).",
+    title: "Gemini 娘小宠物（窗口右下角 / 输入框上方）",
+    description: "Move/launch the transparent Antigravity-tracked floating Gemini-chan pet to either Antigravity's bottom-right corner (corner_br) or directly above the chat input box (composer_top).",
     inputSchema: {
       type: "object",
       properties: {
-        anchor: { type: "string", enum: ["corner_br", "composer_top", "free"], description: "Target Antigravity anchor: corner_br (图2右下角), composer_top (图3输入框上方), or free." }
+        anchor: { type: "string", enum: ["corner_br", "composer_top", "free"], description: "Target Antigravity anchor: corner_br (窗口右下角), composer_top (输入框上方), or free." }
       },
       additionalProperties: false
     },
@@ -292,13 +340,13 @@ const TOOLS = [
   },
   {
     name: "launch_floating_pet",
-    title: "控制透明悬浮挂件（图2右下角 / 图3输入框上方 / 隐藏）",
-    description: "Launch, reposition, resize, or hide the native Windows transparent Antigravity-tracked floating pet (supports corner_br=图2窗口右下角, composer_top=图3输入框正上方, free=自由位置, or enabled=false to hide).",
+    title: "控制透明悬浮挂件（窗口右下角 / 输入框上方 / 隐藏）",
+    description: "Launch, reposition, resize, or hide the native Windows transparent Antigravity-tracked floating pet (supports corner_br=窗口右下角, composer_top=输入框正上方, free=自由位置, or enabled=false to hide).",
     inputSchema: {
       type: "object",
       properties: {
         enabled: { type: "boolean", description: "true to show/launch, false to hide floating overlay." },
-        anchor: { type: "string", enum: ["corner_br", "composer_top", "free"], description: "Anchor position: corner_br (图2窗口右下角), composer_top (图3输入框上方), free (自由拖拽)." },
+        anchor: { type: "string", enum: ["corner_br", "composer_top", "free"], description: "Anchor position: corner_br (窗口右下角), composer_top (输入框上方), free (自由拖拽)." },
         size: { type: "number", description: "Sprite size in pixels (100 ~ 300)." },
         alpha: { type: "number", description: "Opacity from 0.45 to 1.0." },
         followAntigravity: { type: "boolean", description: "Only stay topmost when Antigravity is active." },

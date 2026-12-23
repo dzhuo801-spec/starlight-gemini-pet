@@ -2,6 +2,20 @@
 
 All notable changes to **Starlight Gemini Pet** are documented in this file.
 
+## [5.5.0] - 2026-12-23
+
+### Fixed & Improved (Antigravity + DeepSeek Harness 双端同步)
+- **🎨 原版与体素双画风清晰度全面升级（Antigravity 内嵌/悬浮宠 + DSH 全部生效）**：
+  - 原版立绘升级为 **768×768** 边缘保真去噪 + 线条加深锐化母版（HTML 内嵌 640×640 q95 WebP），修复欢呼姿势裙摆蕾丝微小误抠点，即使放大至 `420px` 仍锐利通透；
+  - 像素体素风重制为 **128×128 规整调色板点阵 → 6× 整数预放大 768×768 母版**（HTML 内嵌 512×512 无损 WebP），取消非整数倍率下的 `NearestNeighbor / pixelated` 扭曲条纹，任意缩放倍率与 4K DPI 下像素块都方正均匀无闪烁。
+- **🚀 巡游模式彻底告别掉帧（全端真 60 FPS）**：
+  - Windows 桌面悬浮宠帧率由 32ms（~30fps）提至 **16ms（~60fps）**，按目标尺寸预缩放 GDI+ 位图，巡游移动期完全跳过 `EnumWindows` / `Tk geometry` 重排与双倍重绘，直接由单次 `UpdateLayeredWindow` 原子平滑位移；
+  - DSH 伴生挂件改用纯 GPU 合成 `transform: translate3d(...)` 驱动位移，移除巡游中每 0.35s 的 React `setState` 强制重渲染，丝滑无卡顿。
+- **🔒 修复「DSH 点了体素一分钟变回原版」与「拖拽桌面悬浮宠被拉回原位置」**：
+  - 引入 `fieldTimestamps`（`spriteStyle` / `outfit` / `floating`）字段级时间戳保护与被动同步标记 `_passive: true`；Antigravity 内嵌卡片后台状态衰减改为每 15s 被动写入，绝不覆盖 DSH 刚切换的体素画风或桌面悬浮宠刚拖放的新坐标；
+  - 桌面悬浮宠拖拽起手自动吸收巡游偏移并在松手时立刻盖章持久化，彻底根除拖拽回弹。
+- **🏷️ 清理历史界面文案**：将所有界面、菜单、气泡与工具文案中的「图2 / 图3 / 图4」统一改为清晰直观的「切换显示位置」「窗口右下角」「输入框上方」「对话内嵌」。
+
 ## [5.4.0] - 2026-12-23
 
 ### Added & Improved
