@@ -236,6 +236,7 @@ SIZES = [100, 125, 150, 175, 200, 230, 260, 300, 360, 420]
 TITLES = [
     "初遇星光", "软萌狐耳", "星糖搭档", "代码小棉袄", "傲娇粘人精",
     "灵感捕手", "深夜伴读官", "星河密友", "异瞳双星", "永恒星海契约",
+    "星穹守护者", "星海永恒之约",
 ]
 FOODS = [
     ("rice", "🍚 香喷大米", True, 22, 5, 3, 6, "啊呜~ 热腾腾的大米真香！🍚"),
@@ -675,6 +676,415 @@ def get_root_hwnd(tk_root):
     return root_h or hwnd
 
 
+def get_monitor_work_area_and_dpi(px=None, py=None):
+    """Return ((left, top, right, bottom), dpi_scale) in physical pixels for the monitor containing (px, py) or primary."""
+    if sys.platform == "win32":
+        try:
+            user32 = ctypes.windll.user32
+            class MONITORINFO(ctypes.Structure):
+                _fields_ = [
+                    ("cbSize", wt.DWORD),
+                    ("rcMonitor", wt.RECT),
+                    ("rcWork", wt.RECT),
+                    ("dwFlags", wt.DWORD),
+                ]
+            pt = wt.POINT(int(px) if px is not None else 0, int(py) if py is not None else 0)
+            MONITOR_DEFAULTTONEAREST = 2
+            MONITOR_DEFAULTTOPRIMARY = 1
+            hmon = user32.MonitorFromPoint(pt, MONITOR_DEFAULTTONEAREST if (px is not None and py is not None) else MONITOR_DEFAULTTOPRIMARY)
+            mi = MONITORINFO()
+            mi.cbSize = ctypes.sizeof(MONITORINFO)
+            if hmon and user32.GetMonitorInfoW(hmon, ctypes.byref(mi)):
+                dpi_scale = 1.0
+                try:
+                    dx, dy = ctypes.c_uint(96), ctypes.c_uint(96)
+                    if ctypes.windll.shcore.GetDpiForMonitor(hmon, 0, ctypes.byref(dx), ctypes.byref(dy)) == 0 and dx.value > 0:
+                        dpi_scale = dx.value / 96.0
+                except Exception:
+                    try:
+                        dpi_scale = (user32.GetDpiForSystem() or 96) / 96.0
+                    except Exception:
+                        dpi_scale = 1.0
+                r = mi.rcWork
+                if (r.right - r.left) >= 320 and (r.bottom - r.top) >= 240:
+                    return ((r.left, r.top, r.right, r.bottom), dpi_scale)
+        except Exception:
+            pass
+    return ((0, 0, 1920, 1040), 1.0)
+
+
+def clamp_window_to_monitor_by_title(title_substr, target_x, target_y, target_w, target_h, work_rect):
+    """Find newly spawned Edge/Chrome quick-chat HWND and guarantee it sits 100% inside visible work_rect."""
+    if sys.platform != "win32":
+        return False
+    user32 = ctypes.windll.user32
+    wl, wt_y, wr, wb = work_rect
+    WNDENUMPROC = ctypes.WINFUNCTYPE(wt.BOOL, wt.HWND, wt.LPARAM)
+    found = []
+
+    def _cb(hwnd, _lp):
+        if not user32.IsWindowVisible(hwnd):
+            return True
+        n = user32.GetWindowTextLengthW(hwnd)
+        if n <= 0:
+            return True
+        buf = ctypes.create_unicode_buffer(n + 1)
+        user32.GetWindowTextW(hwnd, buf, n + 1)
+        if title_substr in buf.value:
+            found.append(hwnd)
+        return True
+
+    user32.EnumWindows(WNDENUMPROC(_cb), 0)
+    if not found:
+        return False
+    hwnd = found[0]
+    w = min(int(target_w), max(360, wr - wl - 32))
+    h = min(int(target_h), max(420, wb - wt_y - 32))
+    x = max(wl + 16, min(wr - w - 16, int(target_x)))
+    y = max(wt_y + 16, min(wb - h - 16, int(target_y)))
+    user32.ShowWindow(hwnd, 9)  # SW_RESTORE
+    SWP_SHOWWINDOW = 0x0040
+    user32.SetWindowPos(hwnd, wt.HWND(0), x, y, w, h, SWP_SHOWWINDOW)
+    try:
+        user32.BringWindowToTop(hwnd)
+        user32.SetForegroundWindow(hwnd)
+    except Exception:
+        pass
+    return True
+
+
+class _GdiplusStartupInput(ctypes.Structure):
+    _fields_ = [
+        ("GdiplusVersion", ctypes.c_uint32),
+        ("DebugEventCallback", ctypes.c_void_p),
+        ("SuppressBackgroundThread", ctypes.c_int),
+        ("SuppressExternalCodecs", ctypes.c_int),
+    ]
+
+
+class _BITMAPINFOHEADER(ctypes.Structure):
+    _fields_ = [
+        ("biSize", wt.DWORD), ("biWidth", wt.LONG), ("biHeight", wt.LONG),
+        ("biPlanes", wt.WORD), ("biBitCount", wt.WORD), ("biCompression", wt.DWORD),
+        ("biSizeImage", wt.DWORD), ("biXPelsPerMeter", wt.LONG), ("biYPelsPerMeter", wt.LONG),
+        ("biClrUsed", wt.DWORD), ("biClrImportant", wt.DWORD),
+    ]
+
+
+class _BLENDFUNCTION(ctypes.Structure):
+    _fields_ = [
+        ("BlendOp", ctypes.c_ubyte),
+        ("BlendFlags", ctypes.c_ubyte),
+        ("SourceConstantAlpha", ctypes.c_ubyte),
+        ("AlphaFormat", ctypes.c_ubyte),
+    ]
+
+
+class _RectF(ctypes.Structure):
+    _fields_ = [("X", ctypes.c_float), ("Y", ctypes.c_float), ("Width", ctypes.c_float), ("Height", ctypes.c_float)]
+
+
+class Win32GdipLayeredRenderer:
+    """True 8-bit per-pixel anti-aliased Win32 UpdateLayeredWindow renderer using stock Windows GDI+ (zero jaggies!)."""
+
+    PIXEL_FORMAT_32BPP_PARGB = 0x000E200B
+
+    def __init__(self):
+        self.ok = False
+        self.token = ctypes.c_void_p()
+        self.gdiplus = None
+        self.gdi32 = None
+        self.user32 = None
+        self.hdc_scr = None
+        self.hdc_mem = None
+        self.hbmp = None
+        self.old_bmp = None
+        self.gdip_bmp = None
+        self.w = 0
+        self.h = 0
+        self.images = {}       # path -> GpBitmap*
+        self.font_family = None
+        self.font_bubble = None
+        self.font_fx = None
+        self.str_fmt = None
+        self.str_fmt_fx = None
+        if sys.platform != "win32":
+            return
+        try:
+            self.gdiplus = ctypes.windll.gdiplus
+            self.gdi32 = ctypes.windll.gdi32
+            self.user32 = ctypes.windll.user32
+            si = _GdiplusStartupInput(1, None, 0, 0)
+            if self.gdiplus.GdiplusStartup(ctypes.byref(self.token), ctypes.byref(si), None) != 0:
+                return
+            self.hdc_scr = self.user32.GetDC(0)
+            self.hdc_mem = self.gdi32.CreateCompatibleDC(self.hdc_scr)
+            self._init_fonts()
+            self.ok = True
+        except Exception:
+            self.ok = False
+
+    def _init_fonts(self):
+        gp = self.gdiplus
+        _, dpi_scale = get_monitor_work_area_and_dpi(None, None)
+        self.dpi_scale = max(1.0, min(2.5, float(dpi_scale)))
+        ff = ctypes.c_void_p()
+        for fname in ("Microsoft YaHei UI", "Microsoft YaHei", "Segoe UI", "Arial"):
+            if gp.GdipCreateFontFamilyFromName(ctypes.c_wchar_p(fname), None, ctypes.byref(ff)) == 0 and ff.value:
+                self.font_family = ff
+                break
+        if self.font_family:
+            f1 = ctypes.c_void_p()
+            # FontStyleBold = 1, UnitPixel = 2, scaled to monitor DPI for crisp 4K readability!
+            if gp.GdipCreateFont(self.font_family, ctypes.c_float(round(12.5 * self.dpi_scale, 1)), 1, 2, ctypes.byref(f1)) == 0:
+                self.font_bubble = f1
+            f2 = ctypes.c_void_p()
+            if gp.GdipCreateFont(self.font_family, ctypes.c_float(round(16.0 * self.dpi_scale, 1)), 1, 2, ctypes.byref(f2)) == 0:
+                self.font_fx = f2
+        sf = ctypes.c_void_p()
+        if gp.GdipCreateStringFormat(0, 0, ctypes.byref(sf)) == 0:
+            gp.GdipSetStringFormatAlign(sf, 1)       # Center
+            gp.GdipSetStringFormatLineAlign(sf, 1)   # Middle
+            self.str_fmt = sf
+        sf2 = ctypes.c_void_p()
+        if gp.GdipCreateStringFormat(0, 0, ctypes.byref(sf2)) == 0:
+            gp.GdipSetStringFormatAlign(sf2, 1)
+            gp.GdipSetStringFormatLineAlign(sf2, 1)
+            self.str_fmt_fx = sf2
+
+    def attach_hwnd(self, hwnd):
+        if not self.ok or not hwnd:
+            return False
+        GWL_EXSTYLE = -20
+        WS_EX_LAYERED = 0x00080000
+        ex = self.user32.GetWindowLongW(hwnd, GWL_EXSTYLE)
+        if not (ex & WS_EX_LAYERED):
+            self.user32.SetWindowLongW(hwnd, GWL_EXSTYLE, ex | WS_EX_LAYERED)
+        return True
+
+    def ensure_surface(self, w, h):
+        w, h = max(32, int(w)), max(32, int(h))
+        if self.w == w and self.h == h and self.hbmp and self.gdip_bmp:
+            return True
+        self._release_surface()
+        bmi = _BITMAPINFOHEADER()
+        bmi.biSize = ctypes.sizeof(_BITMAPINFOHEADER)
+        bmi.biWidth = w
+        bmi.biHeight = -h  # top-down DIB
+        bmi.biPlanes = 1
+        bmi.biBitCount = 32
+        bmi.biCompression = 0
+        bits = ctypes.c_void_p()
+        hbmp = self.gdi32.CreateDIBSection(self.hdc_mem, ctypes.byref(bmi), 0, ctypes.byref(bits), None, 0)
+        if not hbmp or not bits.value:
+            return False
+        old = self.gdi32.SelectObject(self.hdc_mem, hbmp)
+        gbmp = ctypes.c_void_p()
+        st = self.gdiplus.GdipCreateBitmapFromScan0(w, h, w * 4, self.PIXEL_FORMAT_32BPP_PARGB, bits, ctypes.byref(gbmp))
+        if st != 0 or not gbmp.value:
+            self.gdi32.SelectObject(self.hdc_mem, old)
+            self.gdi32.DeleteObject(hbmp)
+            return False
+        self.hbmp = hbmp
+        self.old_bmp = old
+        self.gdip_bmp = gbmp
+        self.w = w
+        self.h = h
+        return True
+
+    def _release_surface(self):
+        if self.gdip_bmp:
+            try:
+                self.gdiplus.GdipDisposeImage(self.gdip_bmp)
+            except Exception:
+                pass
+            self.gdip_bmp = None
+        if self.hbmp:
+            try:
+                if self.old_bmp:
+                    self.gdi32.SelectObject(self.hdc_mem, self.old_bmp)
+                self.gdi32.DeleteObject(self.hbmp)
+            except Exception:
+                pass
+            self.hbmp = None
+            self.old_bmp = None
+        self.w = 0
+        self.h = 0
+
+    def load_image(self, path):
+        if not self.ok or not path or not os.path.exists(path):
+            return None
+        if path in self.images:
+            return self.images[path]
+        img = ctypes.c_void_p()
+        if self.gdiplus.GdipCreateBitmapFromFile(ctypes.c_wchar_p(path), ctypes.byref(img)) == 0 and img.value:
+            self.images[path] = img
+            return img
+        return None
+
+    def clear_image_cache(self):
+        for img in self.images.values():
+            try:
+                self.gdiplus.GdipDisposeImage(img)
+            except Exception:
+                pass
+        self.images.clear()
+
+    def _add_round_rect(self, gp, path, x, y, w, h, r):
+        d = min(r * 2.0, w, h)
+        gp.GdipAddPathArc(path, ctypes.c_float(x), ctypes.c_float(y), ctypes.c_float(d), ctypes.c_float(d), ctypes.c_float(180), ctypes.c_float(90))
+        gp.GdipAddPathArc(path, ctypes.c_float(x + w - d), ctypes.c_float(y), ctypes.c_float(d), ctypes.c_float(d), ctypes.c_float(270), ctypes.c_float(90))
+        gp.GdipAddPathArc(path, ctypes.c_float(x + w - d), ctypes.c_float(y + h - d), ctypes.c_float(d), ctypes.c_float(d), ctypes.c_float(0), ctypes.c_float(90))
+        gp.GdipAddPathArc(path, ctypes.c_float(x), ctypes.c_float(y + h - d), ctypes.c_float(d), ctypes.c_float(d), ctypes.c_float(90), ctypes.c_float(90))
+        gp.GdipClosePathFigure(path)
+
+    def render(self, hwnd, win_x, win_y, w, h, sprite_path, outfit_path, size, cx, sy,
+               jump_y=0.0, rot_deg=0.0, scale_x=1.0, scale_y=1.0, facing=1.0,
+               is_pixel=False, is_sleep=False, bubble_text="", bubble_bottom=94,
+               particles=None, master_alpha=1.0):
+        if not self.ok or not hwnd:
+            return False
+        if not self.ensure_surface(w, h):
+            return False
+        gp = self.gdiplus
+        g = ctypes.c_void_p()
+        if gp.GdipGetImageGraphicsContext(self.gdip_bmp, ctypes.byref(g)) != 0:
+            return False
+        try:
+            gp.GdipGraphicsClear(g, ctypes.c_uint32(0))
+            gp.GdipSetSmoothingMode(g, 4)        # SmoothingModeHighQuality
+            gp.GdipSetPixelOffsetMode(g, 4)      # PixelOffsetModeHighQuality
+            gp.GdipSetTextRenderingHint(g, 4)    # TextRenderingHintAntiAlias (writes true 8-bit alpha!)
+
+            # 1. Soft dynamic contact shadow under feet (shrinks smoothly as she hops!)
+            lift = max(0.35, min(1.0, 1.0 - max(0.0, jump_y) / 90.0))
+            sh_w = size * 0.48 * lift
+            sh_h = max(7.0, size * 0.085 * lift)
+            sh_alpha = int(48 * lift)
+            sh_brush = ctypes.c_void_p()
+            if gp.GdipCreateSolidFill(ctypes.c_uint32((sh_alpha << 24) | 0x2D1E5A), ctypes.byref(sh_brush)) == 0:
+                gp.GdipFillEllipse(g, sh_brush, ctypes.c_float(cx - sh_w / 2.0), ctypes.c_float(sy - sh_h * 0.72), ctypes.c_float(sh_w), ctypes.c_float(sh_h))
+                gp.GdipDeleteBrush(sh_brush)
+
+            # 2. Sprite + Outfit with true pivot transform (facing flip, rotation tilt, squash & stretch!)
+            gp.GdipSetInterpolationMode(g, 5 if is_pixel else 7)  # 5=NearestNeighbor, 7=HighQualityBicubic
+            sp_img = self.load_image(sprite_path)
+            if sp_img:
+                gp.GdipTranslateWorldTransform(g, ctypes.c_float(cx), ctypes.c_float(sy - jump_y), 0)
+                if abs(rot_deg) > 0.05:
+                    gp.GdipRotateWorldTransform(g, ctypes.c_float(rot_deg), 0)
+                sx_eff = float(facing) * float(scale_x)
+                sy_eff = float(scale_y)
+                if abs(sx_eff - 1.0) > 0.002 or abs(sy_eff - 1.0) > 0.002:
+                    gp.GdipScaleWorldTransform(g, ctypes.c_float(sx_eff), ctypes.c_float(sy_eff), 0)
+                gp.GdipDrawImageRect(g, sp_img, ctypes.c_float(-size / 2.0), ctypes.c_float(-size), ctypes.c_float(size), ctypes.c_float(size))
+                out_img = self.load_image(outfit_path) if outfit_path else None
+                if out_img:
+                    if is_sleep:
+                        gp.GdipTranslateWorldTransform(g, ctypes.c_float(size * 0.012), ctypes.c_float(size * 0.09), 0)
+                        gp.GdipRotateWorldTransform(g, ctypes.c_float(-11.0), 0)
+                        gp.GdipScaleWorldTransform(g, ctypes.c_float(0.92), ctypes.c_float(0.92), 0)
+                    gp.GdipDrawImageRect(g, out_img, ctypes.c_float(-size / 2.0), ctypes.c_float(-size), ctypes.c_float(size), ctypes.c_float(size))
+                gp.GdipResetWorldTransform(g)
+
+            # 3. Floating Expressive Particles (hearts / stars / music notes / footprints!)
+            if particles and self.font_fx and self.str_fmt_fx:
+                for p in particles:
+                    pa = max(0, min(255, int(p["alpha"] * 255)))
+                    if pa < 6:
+                        continue
+                    col = (pa << 24) | (p.get("rgb", 0x7C3AED) & 0xFFFFFF)
+                    br = ctypes.c_void_p()
+                    if gp.GdipCreateSolidFill(ctypes.c_uint32(col), ctypes.byref(br)) == 0:
+                        rf = _RectF(float(p["x"] - 16), float(p["y"] - 14), 32.0, 28.0)
+                        gp.GdipDrawString(g, ctypes.c_wchar_p(p["ch"]), -1, self.font_fx, ctypes.byref(rf), self.str_fmt_fx, br)
+                        gp.GdipDeleteBrush(br)
+
+            # 4. Crisp Anti-Aliased Rounded Speech Bubble
+            if bubble_text and self.font_bubble and self.str_fmt:
+                max_bw = float(max(130, w - 24))
+                lay = _RectF(0.0, 0.0, max_bw - 18.0, float(max(44, bubble_bottom - 12)))
+                bnd = _RectF(0.0, 0.0, 0.0, 0.0)
+                gp.GdipMeasureString(g, ctypes.c_wchar_p(bubble_text), -1, self.font_bubble, ctypes.byref(lay), self.str_fmt, ctypes.byref(bnd), None, None)
+                bw = min(max_bw, max(64.0, bnd.Width + 22.0))
+                bh = min(float(max(40, bubble_bottom - 8)), max(28.0, bnd.Height + 13.0))
+                bx = max(8.0, min(float(w) - bw - 8.0, cx - bw / 2.0))
+                by = max(6.0, float(bubble_bottom) - bh)
+
+                # Soft shadow
+                p_sh = ctypes.c_void_p()
+                if gp.GdipCreatePath(0, ctypes.byref(p_sh)) == 0:
+                    self._add_round_rect(gp, p_sh, bx, by + 2.5, bw, bh, 11.0)
+                    b_sh = ctypes.c_void_p()
+                    if gp.GdipCreateSolidFill(ctypes.c_uint32(0x2A2B1D52), ctypes.byref(b_sh)) == 0:
+                        gp.GdipFillPath(g, b_sh, p_sh)
+                        gp.GdipDeleteBrush(b_sh)
+                    gp.GdipDeletePath(p_sh)
+
+                # Bubble body + lavender border
+                p_bg = ctypes.c_void_p()
+                if gp.GdipCreatePath(0, ctypes.byref(p_bg)) == 0:
+                    self._add_round_rect(gp, p_bg, bx, by, bw, bh, 11.0)
+                    b_fill = ctypes.c_void_p()
+                    if gp.GdipCreateSolidFill(ctypes.c_uint32(0xF6FCF8FF), ctypes.byref(b_fill)) == 0:
+                        gp.GdipFillPath(g, b_fill, p_bg)
+                        gp.GdipDeleteBrush(b_fill)
+                    pen = ctypes.c_void_p()
+                    if gp.GdipCreatePen1(ctypes.c_uint32(0xCC8B78C8), ctypes.c_float(1.4), 2, ctypes.byref(pen)) == 0:
+                        gp.GdipDrawPath(g, pen, p_bg)
+                        gp.GdipDeletePen(pen)
+                    gp.GdipDeletePath(p_bg)
+
+                # Bubble text
+                b_txt = ctypes.c_void_p()
+                if gp.GdipCreateSolidFill(ctypes.c_uint32(0xFF272142), ctypes.byref(b_txt)) == 0:
+                    tr = _RectF(bx + 8.0, by + 4.0, bw - 16.0, bh - 8.0)
+                    gp.GdipDrawString(g, ctypes.c_wchar_p(bubble_text), -1, self.font_bubble, ctypes.byref(tr), self.str_fmt, b_txt)
+                    gp.GdipDeleteBrush(b_txt)
+        finally:
+            gp.GdipDeleteGraphics(g)
+
+        pt_dst = wt.POINT(int(win_x), int(win_y))
+        sz = wt.SIZE(int(w), int(h))
+        pt_src = wt.POINT(0, 0)
+        blend = _BLENDFUNCTION(0, 0, max(30, min(255, int(master_alpha * 255))), 1)  # AC_SRC_OVER=0, AC_SRC_ALPHA=1
+        ULW_ALPHA = 2
+        ok = self.user32.UpdateLayeredWindow(hwnd, 0, ctypes.byref(pt_dst), ctypes.byref(sz), self.hdc_mem, ctypes.byref(pt_src), 0, ctypes.byref(blend), ULW_ALPHA)
+        return bool(ok)
+
+    def shutdown(self):
+        self.clear_image_cache()
+        self._release_surface()
+        if self.gdiplus:
+            for obj, fn in (
+                (self.font_bubble, "GdipDeleteFont"),
+                (self.font_fx, "GdipDeleteFont"),
+                (self.font_family, "GdipDeleteFontFamily"),
+                (self.str_fmt, "GdipDeleteStringFormat"),
+                (self.str_fmt_fx, "GdipDeleteStringFormat"),
+            ):
+                if obj:
+                    try:
+                        getattr(self.gdiplus, fn)(obj)
+                    except Exception:
+                        pass
+            if self.token.value:
+                try:
+                    self.gdiplus.GdiplusShutdown(self.token)
+                except Exception:
+                    pass
+        if self.hdc_mem:
+            try:
+                self.gdi32.DeleteDC(self.hdc_mem)
+            except Exception:
+                pass
+        if self.hdc_scr:
+            try:
+                self.user32.ReleaseDC(0, self.hdc_scr)
+            except Exception:
+                pass
+
+
 def get_virtual_screen_bounds(tk_root):
     """Return (vx, vy, vw, vh) covering all monitors on Windows so multi-monitor/HiDPI never clips the pet off-screen."""
     if sys.platform == "win32":
@@ -891,8 +1301,15 @@ class FloatingGeminiPet:
         self.root.title("Starlight Gemini Pet")
         self.root.overrideredirect(True)
         self.root.wm_attributes("-topmost", True)
-        self.root.wm_attributes("-transparentcolor", TRANS_COLOR)
-        self.root.configure(bg=TRANS_COLOR)
+
+        # True 8-bit anti-aliased Win32 GDI+ layered window renderer (zero 1-bit jagged edges!)
+        self.gdip = Win32GdipLayeredRenderer()
+        self.use_gdip = bool(self.gdip.ok)
+        if not self.use_gdip:
+            self.root.wm_attributes("-transparentcolor", TRANS_COLOR)
+            self.root.configure(bg=TRANS_COLOR)
+        else:
+            self.root.configure(bg="#000000")
 
         self.st = load_global_state()
         self.last_mtime = os.path.getmtime(STATE_FILE) if os.path.exists(STATE_FILE) else 0.0
@@ -904,7 +1321,8 @@ class FloatingGeminiPet:
         self.follow_ag = bool(fl.get("followAntigravity", True))
         self.sprite_style = "pixel" if self.st.get("spriteStyle") == "pixel" else "original"
         self.outfit = self.st.get("outfit", "classic")
-        self.root.wm_attributes("-alpha", self.alpha)
+        if not self.use_gdip:
+            self.root.wm_attributes("-alpha", self.alpha)
         self.last_ag_active_ts = time.time()
         self.quick_chat_grace_until = 0.0
 
@@ -918,21 +1336,44 @@ class FloatingGeminiPet:
         self.win_sx = 0
         self.win_sy = 0
         self.speech_after = None
+        self.bubble_text = ""
         self.menu_open = False
         self.chat_win = None
         self.hidden_for_focus = False
         self.active_job = None  # dict(name, remaining, coins, xp)
         self.last_sec_tick = time.time()
         self.last_sync_check = 0.0
+        self.last_frame_ts = time.time()
         self.last_ag_info = None
         self.next_proactive_at = time.time() + random.uniform(35, 55)
         self.pending_prompt_until = 0.0
         self.sulking = bool(self.st.get("sulking", False))
         self.last_quick_reply_ts = int(self.st.get("lastQuickReplyTs", 0))
         self.consecutive_pokes = 0
+
+        # Rich 2nd-order spring physics + expressive choreography + autonomous patrol AI!
+        self.scale_x = 1.0
+        self.scale_y = 1.0
+        self.sx_v = 0.0
+        self.sy_v = 0.0
+        self.rot_deg = 0.0
+        self.rot_v = 0.0
+        self.jump_y = 0.0
+        self.jump_vy = 0.0
+        self.facing = 1.0          # +1 right, -1 left (real horizontal flip!)
+        self.anim_mode = ""        # "" | "pat" | "tail" | "poke" | "eat" | "sing" | "magic" | "rps"
+        self.anim_until = 0.0
+        self.anim_start = 0.0
+        self.anim_fx_accum = 0.0
+        self.particles = []        # list of {ch, x, y, vx, vy, alpha, life, max_life, rgb}
+
         self.patrol_mode = False
         self.patrol_offset = 0.0
         self.patrol_dir = 1.0
+        self.patrol_state = "walk"  # "walk" | "hop_skip" | "look_around" | "twirl"
+        self.patrol_state_until = 0.0
+        self.patrol_phase = 0.0
+        self.patrol_step_fx = 0.0
         self.magic_cooldown_until = 0.0
         self.win_x = 100
         self.win_y = 100
@@ -944,7 +1385,7 @@ class FloatingGeminiPet:
         self.outfit_imgs = {}
         self.load_assets(self.size)
 
-        self.img_item = self.canvas.create_image(self.win_width() // 2, self.sprite_bottom_y(), anchor="s", image=self.sprites["idle"])
+        self.img_item = self.canvas.create_image(self.win_width() // 2, self.sprite_bottom_y(), anchor="s", image=self.sprites.get("idle"))
         self.outfit_item = self.canvas.create_image(self.win_width() // 2, self.sprite_bottom_y(), anchor="s", state="hidden")
         self.bubble_bg = self.canvas.create_rectangle(0, 0, 0, 0, fill="#FAF6FA", outline="#8B78C8", width=1, state="hidden")
         self.bubble_txt = self.canvas.create_text(
@@ -953,6 +1394,10 @@ class FloatingGeminiPet:
         )
         self.refresh_outfit_visual()
         self.reposition_for_anchor(force=True)
+        if self.use_gdip:
+            self.root.update_idletasks()
+            self.gdip.attach_hwnd(get_root_hwnd(self.root))
+            self.render_gdip_frame()
 
         self.canvas.bind("<ButtonPress-1>", self.on_down)
         self.canvas.bind("<B1-Motion>", self.on_drag)
@@ -967,6 +1412,10 @@ class FloatingGeminiPet:
         try:
             self.root.mainloop()
         finally:
+            try:
+                self.gdip.shutdown()
+            except Exception:
+                pass
             self._cleanup_pid()
 
     def _cleanup_pid(self):
@@ -986,7 +1435,35 @@ class FloatingGeminiPet:
             v = 175
         return min(SIZES, key=lambda s: abs(s - v))
 
+    def _hi_sprite_path(self, pose):
+        s_dir = SPRITE_PIXEL_DIR if self.sprite_style == "pixel" else SPRITE_DIR
+        for fname in (f"{pose}_hi.png", f"{pose}_{self.size}.png", f"{pose}_200.png"):
+            p = os.path.join(s_dir, fname)
+            if os.path.exists(p):
+                return p
+        return os.path.join(SPRITE_DIR, f"{pose}_hi.png")
+
+    def _hi_outfit_path(self, oid):
+        if not oid or oid == "classic":
+            return ""
+        o_dir = OUTFIT_PIXEL_DIR if self.sprite_style == "pixel" else OUTFIT_DIR
+        for fname in (f"{oid}_hi.png", f"{oid}_{self.size}.png"):
+            p = os.path.join(o_dir, fname)
+            if os.path.exists(p):
+                return p
+        p2 = os.path.join(OUTFIT_DIR, f"{oid}_hi.png")
+        return p2 if os.path.exists(p2) else ""
+
     def load_assets(self, size):
+        if self.use_gdip:
+            # Preload crisp full-res _hi.png sprites & outfits into GDI+ cache (true 8-bit anti-aliased!)
+            for name in ["idle", "pat", "poke", "eat", "sleep", "cheer"]:
+                self.gdip.load_image(self._hi_sprite_path(name))
+            for oid in ["berry", "crown", "witch", "headphones", "foxmask", "halo", "goggles"]:
+                p = self._hi_outfit_path(oid)
+                if p:
+                    self.gdip.load_image(p)
+            return
         s_dir = SPRITE_PIXEL_DIR if self.sprite_style == "pixel" else SPRITE_DIR
         o_dir = OUTFIT_PIXEL_DIR if self.sprite_style == "pixel" else OUTFIT_DIR
         self.sprites.clear()
@@ -1005,20 +1482,85 @@ class FloatingGeminiPet:
             if os.path.exists(p):
                 self.outfit_imgs[oid] = tk.PhotoImage(file=p)
 
+    def spawn_particles(self, chars, count=4, rgb=0x9333EA, spread_x=42, spread_y=20, base_y_ratio=0.72):
+        cx = self.win_width() / 2.0
+        sy = self.sprite_bottom_y() - self.size * base_y_ratio
+        for _ in range(count):
+            ch = random.choice(chars)
+            self.particles.append({
+                "ch": ch,
+                "x": cx + random.uniform(-spread_x, spread_x),
+                "y": sy + random.uniform(-spread_y, spread_y),
+                "vx": random.uniform(-24.0, 24.0),
+                "vy": random.uniform(-68.0, -34.0),
+                "alpha": 1.0,
+                "life": 0.0,
+                "max_life": random.uniform(0.85, 1.35),
+                "rgb": rgb,
+            })
+        if len(self.particles) > 28:
+            self.particles = self.particles[-28:]
+
+    def trigger_anim(self, mode, dur):
+        self.anim_mode = mode
+        self.anim_start = time.time()
+        self.anim_until = self.anim_start + dur
+        self.anim_fx_accum = 0.0
+
+    def render_gdip_frame(self):
+        if not self.use_gdip or self.hidden_for_focus:
+            return
+        hwnd = get_root_hwnd(self.root)
+        if not hwnd:
+            return
+        w, h = self.win_width(), self.win_height()
+        cx = w / 2.0
+        sy = self.sprite_bottom_y()
+        self.gdip.render(
+            hwnd=hwnd,
+            win_x=self.win_x,
+            win_y=self.win_y,
+            w=w,
+            h=h,
+            sprite_path=self._hi_sprite_path(self.pose),
+            outfit_path=self._hi_outfit_path(self.outfit),
+            size=float(self.size),
+            cx=cx,
+            sy=sy,
+            jump_y=self.jump_y,
+            rot_deg=self.rot_deg,
+            scale_x=self.scale_x,
+            scale_y=self.scale_y,
+            facing=self.facing,
+            is_pixel=(self.sprite_style == "pixel"),
+            is_sleep=(self.pose == "sleep"),
+            bubble_text=self.bubble_text,
+            bubble_bottom=self.bubble_bottom_y(),
+            particles=self.particles,
+            master_alpha=self.alpha,
+        )
+
     def set_sprite_style(self, style, persist=True):
         st_val = "pixel" if style == "pixel" else "original"
         if st_val == self.sprite_style:
             return
         self.sprite_style = st_val
         self.load_assets(self.size)
-        self.canvas.itemconfig(self.img_item, image=self.sprites.get(self.pose, self.sprites["idle"]))
+        if not self.use_gdip:
+            self.canvas.itemconfig(self.img_item, image=self.sprites.get(self.pose, self.sprites["idle"]))
         self.refresh_outfit_visual()
+        self.scale_x, self.scale_y = 1.16, 0.86
+        self.jump_vy = 140.0
+        self.spawn_particles(["✨", "⭐", "💫"], count=6, rgb=0x7C3AED)
         if persist:
             self.st = save_global_state(lambda s: s.__setitem__("spriteStyle", st_val))
             self.last_mtime = os.path.getmtime(STATE_FILE)
-        self.say("已切换为【👾 像素体素风】✨" if st_val == "pixel" else "已切换为【✨ 2K 高清原版】✨", 2800)
+        self.say("已切换为【👾 HD 像素体素风】✨" if st_val == "pixel" else "已切换为【✨ 2K 无锯齿高清原版】✨", 2800)
 
     def refresh_outfit_visual(self):
+        if self.use_gdip:
+            self.render_gdip_frame()
+            return
         oid = self.outfit
         if oid in self.outfit_imgs:
             self.canvas.itemconfig(self.outfit_item, image=self.outfit_imgs[oid], state="normal")
@@ -1029,26 +1571,30 @@ class FloatingGeminiPet:
         self.canvas.tag_raise(self.bubble_txt)
 
     def win_width(self):
-        return max(self.size, 236)
+        sc = getattr(self.gdip, "dpi_scale", 1.0) if self.use_gdip else 1.0
+        return max(int(self.size * 1.24), int(236 * sc))
 
     def bubble_headroom(self):
-        return 96
+        sc = getattr(self.gdip, "dpi_scale", 1.0) if self.use_gdip else 1.0
+        return max(108, int(92 * sc))
 
     def win_height(self):
-        return self.size + self.bubble_headroom() + 8
+        return self.size + self.bubble_headroom() + 14
 
     def sprite_bottom_y(self):
-        return self.win_height() - 4
+        return self.win_height() - 10
 
     def bubble_bottom_y(self):
         # Strictly above her fox ears & ahoge, NEVER overlaps the sprite or clips at top!
-        return self.bubble_headroom() - 6
+        return self.bubble_headroom() - 8
 
     def apply_geometry(self):
         w = self.win_width()
         h = self.win_height()
         self.root.geometry(f"{w}x{h}+{int(self.win_x)}+{int(self.win_y)}")
         self.canvas.config(width=w, height=h)
+        if self.use_gdip:
+            self.render_gdip_frame()
 
     def reposition_for_anchor(self, force=False):
         if self.dragging:
@@ -1138,12 +1684,13 @@ class FloatingGeminiPet:
         self.size = snapped
         self.load_assets(snapped)
         self.apply_geometry()
-        cx = self.win_width() // 2
-        sy = self.sprite_bottom_y()
-        self.canvas.coords(self.img_item, cx, sy)
-        self.canvas.coords(self.outfit_item, cx, sy)
-        self.canvas.itemconfig(self.img_item, image=self.sprites[self.pose])
-        self.canvas.itemconfig(self.bubble_txt, width=self.win_width() - 26)
+        if not self.use_gdip:
+            cx = self.win_width() // 2
+            sy = self.sprite_bottom_y()
+            self.canvas.coords(self.img_item, cx, sy)
+            self.canvas.coords(self.outfit_item, cx, sy)
+            self.canvas.itemconfig(self.img_item, image=self.sprites[self.pose])
+            self.canvas.itemconfig(self.bubble_txt, width=self.win_width() - 26)
         self.refresh_outfit_visual()
         if persist:
             self.st = save_global_state(lambda s: s.setdefault("floating", dict(DEFAULT_FLOATING)).update({"size": snapped}))
@@ -1169,7 +1716,10 @@ class FloatingGeminiPet:
 
     def set_alpha(self, a):
         self.alpha = max(0.45, min(1.0, float(a)))
-        self.root.wm_attributes("-alpha", self.alpha)
+        if not self.use_gdip:
+            self.root.wm_attributes("-alpha", self.alpha)
+        else:
+            self.render_gdip_frame()
         self.st = save_global_state(lambda s: s.setdefault("floating", dict(DEFAULT_FLOATING)).update({"alpha": self.alpha}))
         self.last_mtime = os.path.getmtime(STATE_FILE)
 
@@ -1181,30 +1731,37 @@ class FloatingGeminiPet:
         self.reposition_for_anchor(force=True)
 
     def say(self, text, ms=3400):
-        cx = self.win_width() // 2
-        by = self.bubble_bottom_y()
-        self.canvas.itemconfig(self.bubble_txt, text=text, state="normal")
-        self.canvas.coords(self.bubble_txt, cx, by)
-        bbox = self.canvas.bbox(self.bubble_txt)
-        if bbox:
-            x0, y0, x1, y1 = bbox
-            # Clamp inside top border so even long messages NEVER clip at y=0
-            if y0 < 6:
-                shift = 6 - y0
-                self.canvas.move(self.bubble_txt, 0, shift)
-                y0 += shift
-                y1 += shift
-            self.canvas.coords(self.bubble_bg, x0 - 9, y0 - 5, x1 + 9, y1 + 5)
-            self.canvas.itemconfig(self.bubble_bg, state="normal")
-            self.canvas.tag_raise(self.bubble_bg)
-            self.canvas.tag_raise(self.bubble_txt, self.bubble_bg)
+        self.bubble_text = str(text or "")
+        if self.use_gdip:
+            self.render_gdip_frame()
+        else:
+            cx = self.win_width() // 2
+            by = self.bubble_bottom_y()
+            self.canvas.itemconfig(self.bubble_txt, text=self.bubble_text, state="normal")
+            self.canvas.coords(self.bubble_txt, cx, by)
+            bbox = self.canvas.bbox(self.bubble_txt)
+            if bbox:
+                x0, y0, x1, y1 = bbox
+                if y0 < 6:
+                    shift = 6 - y0
+                    self.canvas.move(self.bubble_txt, 0, shift)
+                    y0 += shift
+                    y1 += shift
+                self.canvas.coords(self.bubble_bg, x0 - 9, y0 - 5, x1 + 9, y1 + 5)
+                self.canvas.itemconfig(self.bubble_bg, state="normal")
+                self.canvas.tag_raise(self.bubble_bg)
+                self.canvas.tag_raise(self.bubble_txt, self.bubble_bg)
         if self.speech_after:
             self.root.after_cancel(self.speech_after)
         self.speech_after = self.root.after(ms, self.hide_speech)
 
     def hide_speech(self):
-        self.canvas.itemconfig(self.bubble_bg, state="hidden")
-        self.canvas.itemconfig(self.bubble_txt, state="hidden")
+        self.bubble_text = ""
+        if self.use_gdip:
+            self.render_gdip_frame()
+        else:
+            self.canvas.itemconfig(self.bubble_bg, state="hidden")
+            self.canvas.itemconfig(self.bubble_txt, state="hidden")
 
     def grant_reward(self, coins, xp, stat_key, mood_delta=5, hunger_delta=0, energy_delta=0):
         def _patch(s):
@@ -1233,7 +1790,10 @@ class FloatingGeminiPet:
     def set_pose(self, pose, dur=0.0):
         self.pose = pose
         self.pose_until = time.time() + dur if dur > 0 else 0.0
-        self.canvas.itemconfig(self.img_item, image=self.sprites[pose])
+        if not self.use_gdip:
+            self.canvas.itemconfig(self.img_item, image=self.sprites[pose])
+        else:
+            self.render_gdip_frame()
 
     def on_down(self, e):
         self.dragging = True
@@ -1297,6 +1857,10 @@ class FloatingGeminiPet:
                 self.sulking = False
                 save_global_state(lambda s: s.__setitem__("sulking", False))
             self.set_pose("pat", 1.9)
+            self.scale_x, self.scale_y = 1.18, 0.83
+            self.rot_v += random.choice([-65.0, 65.0])
+            self.trigger_anim("pat", 1.2)
+            self.spawn_particles(["♡", "♥", "✨"], count=5, rgb=0xEC4899)
             self.grant_reward(3, 9, "pats", mood_delta=(12 if was_sulk else 6))
             if was_sulk:
                 self.say("哼…看在你特地摸狐耳哄我的份上，原谅你啦 ♡", 3600)
@@ -1318,12 +1882,20 @@ class FloatingGeminiPet:
                 self.sulking = False
                 save_global_state(lambda s: s.__setitem__("sulking", False))
             self.set_pose("cheer", 2.0)
+            self.scale_x, self.scale_y = 0.88, 1.15
+            self.jump_vy = 195.0
+            self.trigger_anim("tail", 1.4)
+            self.spawn_particles(["✨", "★", "♡"], count=6, rgb=0x8B5CF6)
             self.grant_reward(4, 11, "pats", mood_delta=(14 if was_sulk else 8))
             self.say(f"哇呀！rua 大尾巴好蓬松好舒服！隐藏彩蛋 +4🪙 ✨（现有 {self.st['coins']}🪙）")
         else:
             # Zone 2: Cheek poke!
             self.consecutive_pokes += 1
             self.set_pose("poke", 1.7)
+            self.scale_x, self.scale_y = 0.84, 1.16
+            self.rot_deg = random.choice([-11.0, 11.0])
+            self.trigger_anim("poke", 0.9)
+            self.spawn_particles(["!", "✦"], count=3, rgb=0xE11D48)
             if self.consecutive_pokes >= 5:
                 self.sulking = True
                 save_global_state(lambda s: s.__setitem__("sulking", True))
@@ -1363,6 +1935,9 @@ class FloatingGeminiPet:
             self.sulking = False
             save_global_state(lambda s: s.__setitem__("sulking", False))
         self.set_pose("eat", 2.4)
+        self.trigger_anim("eat", 1.8)
+        self.scale_x, self.scale_y = 1.14, 0.88
+        self.spawn_particles(["✦", "★", "♡"], count=5, rgb=0xD97706)
         self.grant_reward(0, xp, "feeds", mood_delta=dm + (10 if was_sulk else 0), hunger_delta=dh, energy_delta=de)
         self.say(f"{line}（气消啦 ♡ +{xp}XP）" if was_sulk else f"{line} (+{xp}XP)", 3400)
 
@@ -1422,24 +1997,41 @@ class FloatingGeminiPet:
         self.root.destroy()
 
     def play_rps(self, user_choice):
-        """Play Rock-Paper-Scissors directly with the floating pet!"""
+        """Play Rock-Paper-Scissors with lively 3-beat wind-up animation before revealing result!"""
         choices = ["rock", "scissors", "paper"]
         labels = {"rock": "✊石头", "scissors": "✌️剪刀", "paper": "🖐️布"}
         pet_choice = random.choice(choices)
         self.pending_prompt_until = 0.0
         self.sleeping = False
-        if user_choice == pet_choice:
-            self.set_pose("pat", 2.2)
-            self.grant_reward(6, 8, None, mood_delta=5)
-            self.say(f"我也出了 {labels[pet_choice]}！默契平局 +6🪙 ✨", 3400)
-        elif (user_choice == "rock" and pet_choice == "scissors") or (user_choice == "scissors" and pet_choice == "paper") or (user_choice == "paper" and pet_choice == "rock"):
-            self.set_pose("poke", 2.4)
-            self.grant_reward(18, 16, None, mood_delta=8)
-            self.say(f"呜哇！我出了 {labels[pet_choice]}，主人赢啦！奖励 +18🪙 🎉", 3800)
-        else:
-            self.set_pose("cheer", 2.4)
-            self.grant_reward(4, 6, None, mood_delta=10)
-            self.say(f"嘿嘿！我出了 {labels[pet_choice]}，Gemini 娘获胜！安慰奖 +4🪙 ✌", 3600)
+        self.set_pose("cheer", 1.2)
+        self.trigger_anim("rps", 0.9)
+        self.say("剪刀…石头…布！！✊✌️🖐️", 1000)
+
+        def _reveal():
+            if user_choice == pet_choice:
+                self.set_pose("pat", 2.2)
+                self.scale_x, self.scale_y = 1.14, 0.88
+                self.rot_deg = 7.0
+                self.spawn_particles(["✦", "★"], count=5, rgb=0x7C3AED)
+                self.grant_reward(6, 8, None, mood_delta=5)
+                self.say(f"我也出了 {labels[pet_choice]}！默契平局 +6🪙 ✨", 3400)
+            elif (user_choice == "rock" and pet_choice == "scissors") or (user_choice == "scissors" and pet_choice == "paper") or (user_choice == "paper" and pet_choice == "rock"):
+                self.set_pose("poke", 2.4)
+                self.scale_x, self.scale_y = 0.86, 1.16
+                self.jump_vy = 210.0
+                self.rot_v = 110.0
+                self.spawn_particles(["★", "✦", "♡"], count=8, rgb=0xD97706)
+                self.grant_reward(18, 16, None, mood_delta=8)
+                self.say(f"呜哇！我出了 {labels[pet_choice]}，主人赢啦！奖励 +18🪙 🎉", 3800)
+            else:
+                self.set_pose("cheer", 2.4)
+                self.scale_x, self.scale_y = 1.18, 0.84
+                self.jump_vy = 185.0
+                self.spawn_particles(["♪", "★", "♡"], count=6, rgb=0xEC4899)
+                self.grant_reward(4, 6, None, mood_delta=10)
+                self.say(f"嘿嘿！我出了 {labels[pet_choice]}，Gemini 娘获胜！安慰奖 +4🪙 ✌", 3600)
+
+        self.root.after(720, _reveal)
 
     def cast_starlight_magic(self):
         now = time.time()
@@ -1450,28 +2042,38 @@ class FloatingGeminiPet:
             self.set_pose("sleep", 2.0)
             self.say("魔力（精力）不足啦，先哄睡补觉再变魔术吧 💤", 3000)
             return
-        self.magic_cooldown_until = now + 15.0
+        self.magic_cooldown_until = now + 12.0
         self.pending_prompt_until = 0.0
         self.sleeping = False
-        roll = random.random()
-        if roll < 0.45:
-            bonus = random.randint(15, 38)
-            self.set_pose("cheer", 2.8)
-            self.grant_reward(bonus, 14, None, mood_delta=12, energy_delta=-6)
-            self.say(f"🪄 星光变魔术大成功！变出了 +{bonus}🪙 闪亮星币雨 ✨", 4000)
-        elif roll < 0.78:
-            snack_id, snack_name = random.choice([("candy", "⭐星芒糖"), ("fish", "🐟小鱼干"), ("daifuku", "🍓草莓大福"), ("boba", "🧋星云奶茶")])
-            def _gift(s):
-                inv = s.setdefault("inventory", {})
-                inv[snack_id] = int(inv.get(snack_id, 0)) + 1
-            save_global_state(_gift)
-            self.set_pose("eat", 2.6)
-            self.grant_reward(5, 12, None, mood_delta=10, energy_delta=-5)
-            self.say(f"🪄 叮咚！从星光帽里变出 1 份「{snack_name}」+5🪙 ✨", 4000)
-        else:
-            self.set_pose("pat", 2.6)
-            self.grant_reward(10, 18, None, mood_delta=20, energy_delta=-4)
-            self.say("🪄 彩虹狐尾星尘爆发！心情 +20% · +10🪙 · +18XP 🌈✨", 4000)
+        self.set_pose("cheer", 2.8)
+        self.trigger_anim("magic", 1.8)
+        self.say("🪄 星芒咒语咏唱中… 叮咚！", 900)
+
+        def _burst():
+            self.jump_vy = 230.0
+            self.scale_x, self.scale_y = 1.24, 0.78
+            self.spawn_particles(["★", "✦", "✧", "♡", "♪"], count=10, rgb=0x7C3AED, spread_x=58, spread_y=36)
+            roll = random.random()
+            if roll < 0.45:
+                bonus = random.randint(15, 38)
+                self.set_pose("cheer", 2.6)
+                self.grant_reward(bonus, 14, None, mood_delta=12, energy_delta=-6)
+                self.say(f"🪄 星光变魔术大成功！变出了 +{bonus}🪙 闪亮星币雨 ✨", 4000)
+            elif roll < 0.78:
+                snack_id, snack_name = random.choice([("candy", "⭐星芒糖"), ("fish", "🐟小鱼干"), ("daifuku", "🍓草莓大福"), ("boba", "🧋星云奶茶")])
+                def _gift(s):
+                    inv = s.setdefault("inventory", {})
+                    inv[snack_id] = int(inv.get(snack_id, 0)) + 1
+                save_global_state(_gift)
+                self.set_pose("eat", 2.5)
+                self.grant_reward(5, 12, None, mood_delta=10, energy_delta=-5)
+                self.say(f"🪄 叮咚！从星光帽里变出 1 份「{snack_name}」+5🪙 ✨", 4000)
+            else:
+                self.set_pose("pat", 2.5)
+                self.grant_reward(10, 18, None, mood_delta=20, energy_delta=-4)
+                self.say("🪄 彩虹狐尾星尘爆发！心情 +20% · +10🪙 · +18XP 🌈✨", 4000)
+
+        self.root.after(620, _burst)
 
     def sing_and_dance(self):
         if float(self.st.get("energy", 80)) < 10:
@@ -1480,7 +2082,10 @@ class FloatingGeminiPet:
             return
         self.pending_prompt_until = 0.0
         self.sleeping = False
-        self.set_pose("cheer", 3.2)
+        self.set_pose("cheer", 4.0)
+        self.trigger_anim("sing", 4.0)
+        self.jump_vy = 165.0
+        self.spawn_particles(["♪", "♫", "✦", "♡"], count=6, rgb=0xEC4899)
         self.grant_reward(12, 16, None, mood_delta=16, energy_delta=-8)
         self.say("🎤 ♪ 啦啦啦~ 星芒异瞳为你打 call！心情 +16% · +12🪙 ♫✨", 4200)
 
@@ -1488,19 +2093,35 @@ class FloatingGeminiPet:
         self.patrol_mode = not self.patrol_mode
         if not self.patrol_mode:
             self.patrol_offset = 0.0
+            self.facing = 1.0
+            self.rot_deg = 0.0
             self.reposition_for_anchor(force=True)
-            self.say("巡逻散步结束，乖乖站回原地 ✨", 2600)
+            self.say("巡游散步结束，乖乖站回原地 ✨", 2600)
         else:
-            self.say("开启巡逻散步模式！我去到处逛逛啦 🚶✨", 2800)
+            self.sleeping = False
+            self.patrol_state = "walk"
+            self.patrol_state_until = time.time() + random.uniform(3.2, 5.4)
+            self.patrol_phase = 0.0
+            self.jump_vy = 155.0
+            self.spawn_particles(["✨", "★"], count=5, rgb=0x7C3AED)
+            self.say("开启自由巡游模式！看我蹦蹦跳跳巡逻工作台 🚶✨", 3000)
 
     def open_quick_chat(self):
-        """Launch native Edge --app Chromium quick-chat window (100% native Windows IME + rich Markdown, zero clipped input!) with Tk fallback."""
+        """Launch native Edge --app Chromium quick-chat window strictly inside the visible monitor work area!"""
         self.pending_prompt_until = 0.0
-        self.quick_chat_grace_until = time.time() + 2.5
-        w, h = 468, 630
-        vx, vy, vw, vh = get_virtual_screen_bounds(self.root)
-        px = max(vx + 16, min(vx + vw - w - 16, int(self.win_x - w + self.win_width())))
-        py = max(vy + 16, min(vy + vh - h - 56, int(self.win_y - h + 80)))
+        self.quick_chat_grace_until = time.time() + 3.0
+        work_rect, dpi_scale = get_monitor_work_area_and_dpi(self.win_x + self.win_width() // 2, self.win_y + self.win_height() // 2)
+        wl, wt_y, wr, wb = work_rect
+        phy_w = int(round(476 * dpi_scale))
+        phy_h = int(round(640 * dpi_scale))
+        phy_w = min(phy_w, max(380, wr - wl - 48))
+        phy_h = min(phy_h, max(440, wb - wt_y - 48))
+        # Position neatly beside the pet, clamped 100% inside the current monitor's visible work area!
+        desired_x = int(self.win_x - phy_w - 16)
+        if desired_x < wl + 16:
+            desired_x = int(self.win_x + self.win_width() + 16)
+        px = max(wl + 20, min(wr - phy_w - 20, desired_x))
+        py = max(wt_y + 20, min(wb - phy_h - 20, int(self.win_y + self.win_height() - phy_h)))
         if sys.platform == "win32":
             try:
                 ctypes.windll.user32.AllowSetForegroundWindow(-1)
@@ -1634,7 +2255,8 @@ class FloatingGeminiPet:
             new_alpha = max(0.45, min(1.0, float(fl.get("alpha", 1.0))))
             if abs(new_alpha - self.alpha) > 0.01:
                 self.alpha = new_alpha
-                self.root.wm_attributes("-alpha", self.alpha)
+                if not self.use_gdip:
+                    self.root.wm_attributes("-alpha", self.alpha)
             self.follow_ag = bool(fl.get("followAntigravity", True))
             self.sulking = bool(fresh.get("sulking", False))
             qr_ts = int(fresh.get("lastQuickReplyTs", 0))
@@ -1659,22 +2281,200 @@ class FloatingGeminiPet:
 
     def tick(self):
         now = time.time()
+        dt = max(0.008, min(0.06, now - self.last_frame_ts))
+        self.last_frame_ts = now
+
         if self.pose_until > 0 and now >= self.pose_until:
             self.set_pose("sleep" if self.sleeping else ("poke" if self.sulking else ("cheer" if self.active_job else "idle")), 0)
 
-        # Smooth idle breathing bob + optional patrol walk
+        # 1. Gravity & bouncy landing on jump_y
+        if self.jump_y > 0.0 or self.jump_vy != 0.0:
+            self.jump_vy -= 980.0 * dt
+            self.jump_y += self.jump_vy * dt
+            if self.jump_y <= 0.0:
+                imp = abs(self.jump_vy)
+                self.jump_y = 0.0
+                self.jump_vy = 0.0
+                if imp > 90.0:
+                    self.scale_x = min(1.22, 1.0 + imp * 0.0007)
+                    self.scale_y = max(0.80, 1.0 - imp * 0.0007)
+
+        # 2. Target transforms (2nd-order spring physics for plush Q-bouncy feel!)
+        target_sx, target_sy, target_rot = 1.0, 1.0, 0.0
+        extra_bob = 0.0
+
+        # Expressive active interaction choreographies
+        if self.anim_mode and now < self.anim_until:
+            elapsed = now - self.anim_start
+            self.anim_fx_accum += dt
+            if self.anim_mode == "pat":
+                target_rot = math.sin(elapsed * 14.0) * 6.5
+                target_sx = 1.04 + math.sin(elapsed * 12.0) * 0.05
+                target_sy = 0.96 - math.sin(elapsed * 12.0) * 0.05
+            elif self.anim_mode == "tail":
+                target_rot = math.sin(elapsed * 18.0) * 9.5
+            elif self.anim_mode == "poke":
+                target_rot = math.sin(elapsed * 22.0) * 8.0 * max(0.0, 1.0 - elapsed)
+            elif self.anim_mode == "eat":
+                chomp = abs(math.sin(elapsed * 10.5))
+                target_sx = 1.0 + chomp * 0.08
+                target_sy = 1.0 - chomp * 0.06
+                target_rot = math.sin(elapsed * 7.0) * 3.5
+            elif self.anim_mode == "rps":
+                beat = abs(math.sin(elapsed * 14.0))
+                extra_bob = beat * 11.0
+                target_rot = math.sin(elapsed * 14.0) * 8.0
+                target_sx = 1.0 - beat * 0.06
+                target_sy = 1.0 + beat * 0.07
+            elif self.anim_mode == "magic":
+                if elapsed < 0.62:
+                    prog = elapsed / 0.62
+                    target_rot = math.sin(elapsed * 28.0) * (10.0 + prog * 8.0)
+                    target_sx = 1.0 + prog * 0.14
+                    target_sy = 1.0 - prog * 0.14
+                else:
+                    target_rot = math.sin(elapsed * 10.0) * 6.0
+            elif self.anim_mode == "sing":
+                target_rot = math.sin(elapsed * 9.5) * 10.5
+                beat = abs(math.sin(elapsed * 9.5))
+                extra_bob = beat * 11.0
+                target_sx = 1.0 - beat * 0.05
+                target_sy = 1.0 + beat * 0.06
+                if int(elapsed * 1.4) % 2 == 1:
+                    self.facing = -1.0
+                else:
+                    self.facing = 1.0
+                if self.anim_fx_accum >= 0.42:
+                    self.anim_fx_accum = 0.0
+                    self.spawn_particles(["♪", "♫", "✦", "♡"], count=2, rgb=random.choice([0xEC4899, 0x7C3AED, 0xD97706]))
+        elif self.anim_mode:
+            self.anim_mode = ""
+            if not self.patrol_mode:
+                self.facing = 1.0
+
+        # 3. Rich Autonomous Patrol State Machine (NO MORE ROBOTIC SLIDING!)
         if self.patrol_mode and not self.sleeping and not self.dragging:
-            self.patrol_offset += self.patrol_dir * 1.4
-            if abs(self.patrol_offset) >= 140:
-                self.patrol_dir *= -1.0
-            bob = abs(math.sin(now * 6.5)) * -5.5
-            self.reposition_for_anchor(force=False)
+            if now >= self.patrol_state_until:
+                roll = random.random()
+                if self.patrol_state in ("walk", "hop_skip") and roll < 0.40:
+                    self.patrol_state = "look_around"
+                    self.patrol_state_until = now + random.uniform(2.2, 3.8)
+                    if random.random() < 0.45 and not self.bubble_text:
+                        self.say(random.choice([
+                            "巡逻中~ 工作台星光一切正常 ✨",
+                            "哒哒哒~ 发现一颗野生星星 ⭐！",
+                            "主人加油写代码，我替你四处放哨 🦊",
+                            "甩甩蓬松大尾巴，巡游真开心 ♡",
+                        ]), 2600)
+                elif roll < 0.56:
+                    self.patrol_state = "twirl"
+                    self.patrol_state_until = now + 0.95
+                    self.jump_vy = 175.0
+                    self.set_pose("cheer", 0.95)
+                    self.spawn_particles(["✨", "★", "♡"], count=4, rgb=0x8B5CF6)
+                elif roll < 0.78:
+                    self.patrol_state = "hop_skip"
+                    self.patrol_state_until = now + random.uniform(1.6, 2.8)
+                    if random.random() < 0.35:
+                        self.patrol_dir *= -1.0
+                    self.set_pose("cheer", 1.8)
+                else:
+                    self.patrol_state = "walk"
+                    self.patrol_state_until = now + random.uniform(3.2, 5.6)
+                    if random.random() < 0.25:
+                        self.patrol_dir *= -1.0
+
+            if self.patrol_state == "walk":
+                speed = 76.0
+                self.patrol_offset += self.patrol_dir * speed * dt
+                if self.patrol_offset >= 220.0:
+                    self.patrol_offset = 220.0
+                    self.patrol_dir = -1.0
+                elif self.patrol_offset <= -220.0:
+                    self.patrol_offset = -220.0
+                    self.patrol_dir = 1.0
+                self.facing = 1.0 if self.patrol_dir >= 0 else -1.0
+                self.patrol_phase += dt * 9.2
+                step_arc = abs(math.sin(self.patrol_phase))
+                extra_bob = max(extra_bob, step_arc * 10.5)
+                target_rot += math.sin(self.patrol_phase) * 7.5
+                target_sx *= (1.05 - step_arc * 0.10)
+                target_sy *= (0.95 + step_arc * 0.10)
+                self.patrol_step_fx += dt
+                if self.patrol_step_fx >= 0.65:
+                    self.patrol_step_fx = 0.0
+                    self.spawn_particles(["✦", "·"], count=1, rgb=0x8B5CF6, spread_x=16, spread_y=6, base_y_ratio=0.06)
+                self.reposition_for_anchor(force=False)
+            elif self.patrol_state == "hop_skip":
+                speed = 118.0
+                self.patrol_offset += self.patrol_dir * speed * dt
+                if self.patrol_offset >= 220.0:
+                    self.patrol_offset = 220.0
+                    self.patrol_dir = -1.0
+                elif self.patrol_offset <= -220.0:
+                    self.patrol_offset = -220.0
+                    self.patrol_dir = 1.0
+                self.facing = 1.0 if self.patrol_dir >= 0 else -1.0
+                self.patrol_phase += dt * 13.5
+                hop = abs(math.sin(self.patrol_phase))
+                extra_bob = max(extra_bob, hop * 18.0)
+                target_rot += math.sin(self.patrol_phase) * 10.5
+                target_sx *= (1.08 - hop * 0.15)
+                target_sy *= (0.92 + hop * 0.16)
+                self.patrol_step_fx += dt
+                if self.patrol_step_fx >= 0.42:
+                    self.patrol_step_fx = 0.0
+                    self.spawn_particles(["✨", "★"], count=1, rgb=0xD97706, spread_x=18, spread_y=8, base_y_ratio=0.10)
+                self.reposition_for_anchor(force=False)
+            elif self.patrol_state == "look_around":
+                rem = self.patrol_state_until - now
+                self.facing = -1.0 if (int(rem * 1.1) % 2 == 0) else 1.0
+                target_rot += math.sin(now * 4.0) * 3.5
+                extra_bob = max(extra_bob, abs(math.sin(now * 2.8)) * 2.5)
+            elif self.patrol_state == "twirl":
+                self.facing = -1.0 if (int(now * 9.0) % 2 == 0) else 1.0
+                target_rot += math.sin(now * 16.0) * 12.0
         else:
-            bob = math.sin(now * (1.8 if self.sleeping else 3.1)) * (2.2 if self.sleeping else 3.5)
-        cx = self.win_width() // 2
-        cy = self.sprite_bottom_y() + bob
-        self.canvas.coords(self.img_item, cx, cy)
-        self.canvas.coords(self.outfit_item, cx, cy)
+            # Gentle living breathing + subtle sway when idle
+            breath = math.sin(now * (1.7 if self.sleeping else 2.8))
+            target_sx *= (1.0 - breath * (0.020 if self.sleeping else 0.015))
+            target_sy *= (1.0 + breath * (0.022 if self.sleeping else 0.018))
+            if not self.anim_mode:
+                target_rot += math.sin(now * (1.1 if self.sleeping else 1.9)) * (1.2 if self.sleeping else 2.0)
+                extra_bob = max(extra_bob, (0.5 + 0.5 * breath) * (2.0 if self.sleeping else 3.2))
+
+        # Integrate 2nd-order springs (stiff=150, damp=14 -> juicy elastic overshoot!)
+        stiff, damp = 150.0, 14.0
+        self.sx_v += ((target_sx - self.scale_x) * stiff - self.sx_v * damp) * dt
+        self.sy_v += ((target_sy - self.scale_y) * stiff - self.sy_v * damp) * dt
+        self.rot_v += ((target_rot - self.rot_deg) * 120.0 - self.rot_v * 12.0) * dt
+        self.scale_x = max(0.72, min(1.30, self.scale_x + self.sx_v * dt))
+        self.scale_y = max(0.72, min(1.30, self.scale_y + self.sy_v * dt))
+        self.rot_deg = max(-24.0, min(24.0, self.rot_deg + self.rot_v * dt))
+
+        # Update floating particles
+        if self.particles:
+            alive_p = []
+            for p in self.particles:
+                p["life"] += dt
+                if p["life"] < p["max_life"]:
+                    p["x"] += p["vx"] * dt
+                    p["y"] += p["vy"] * dt
+                    p["vy"] *= 0.96
+                    p["alpha"] = max(0.0, 1.0 - (p["life"] / p["max_life"]) ** 1.3)
+                    alive_p.append(p)
+            self.particles = alive_p
+
+        if self.use_gdip:
+            saved_jump = self.jump_y
+            self.jump_y = saved_jump + extra_bob
+            self.render_gdip_frame()
+            self.jump_y = saved_jump
+        else:
+            cx = self.win_width() // 2
+            cy = self.sprite_bottom_y() - (self.jump_y + extra_bob)
+            self.canvas.coords(self.img_item, cx, cy)
+            self.canvas.coords(self.outfit_item, cx, cy)
 
         # 250ms live disk sync + Antigravity window tracking
         if now - self.last_sync_check >= 0.25:
@@ -1748,7 +2548,7 @@ class FloatingGeminiPet:
                     self.st = save_global_state(lambda s: s.update({"mood": max(0.0, float(s.get("mood", 60)) - 0.15)}))
                     self.last_mtime = os.path.getmtime(STATE_FILE)
 
-        self.root.after(40, self.tick)
+        self.root.after(32, self.tick)
 
 
 def find_chromium_app_exe():
@@ -2220,19 +3020,50 @@ def run_web_quick_chat(px=None, py=None):
 
     profile_dir = os.path.join(GLOBAL_DIR, "quick_chat_edge_profile")
     os.makedirs(profile_dir, exist_ok=True)
+    # Clear any stale off-screen window placement saved by Chromium in Preferences!
+    pref_file = os.path.join(profile_dir, "Default", "Preferences")
+    try:
+        if os.path.exists(pref_file):
+            pdata = json.load(open(pref_file, "r", encoding="utf-8"))
+            if isinstance(pdata, dict) and "browser" in pdata and isinstance(pdata["browser"], dict):
+                pdata["browser"].pop("window_placement", None)
+                pdata["browser"].pop("window_placement_popup", None)
+                with open(pref_file, "w", encoding="utf-8") as pf:
+                    json.dump(pdata, pf)
+    except Exception:
+        pass
+
+    work_rect, dpi_scale = get_monitor_work_area_and_dpi(px, py)
+    wl, wt_y, wr, wb = work_rect
+    phy_w = min(int(round(476 * dpi_scale)), max(380, wr - wl - 48))
+    phy_h = min(int(round(640 * dpi_scale)), max(440, wb - wt_y - 48))
+    safe_px = max(wl + 20, min(wr - phy_w - 20, int(px) if px is not None else (wr - phy_w - 40)))
+    safe_py = max(wt_y + 20, min(wb - phy_h - 20, int(py) if py is not None else (wb - phy_h - 48)))
+    # Convert physical pixels to logical DIP for Edge's --window-position flag!
+    dip_x = int(round(safe_px / max(1.0, dpi_scale)))
+    dip_y = int(round(safe_py / max(1.0, dpi_scale)))
+
     url = f"http://127.0.0.1:{port}/?t={token}"
     args = [
         browser_exe,
         f"--app={url}",
-        "--window-size=470,635",
+        "--window-size=476,640",
+        f"--window-position={dip_x},{dip_y}",
         f"--user-data-dir={profile_dir}",
         "--no-first-run",
         "--no-default-browser-check",
     ]
-    if px is not None and py is not None:
-        args.append(f"--window-position={int(px)},{int(py)}")
 
     proc = subprocess.Popen(args, close_fds=True)
+
+    # Guarantee via Win32 SetWindowPos that the real Edge window sits 100% INSIDE the visible monitor work area!
+    def _ensure_on_screen():
+        for _ in range(25):
+            time.sleep(0.15)
+            if clamp_window_to_monitor_by_title("Gemini 娘 · AI 快捷对话", safe_px, safe_py, phy_w, phy_h, work_rect):
+                break
+
+    threading.Thread(target=_ensure_on_screen, daemon=True).start()
     # Wait until user closes the Edge app window (heartbeat stops or bye beacon arrives)
     started = time.time()
     while True:

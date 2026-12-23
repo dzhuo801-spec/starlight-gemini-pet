@@ -2,6 +2,30 @@
 
 All notable changes to **Starlight Gemini Pet** are documented in this file.
 
+## [5.4.0] - 2026-12-23
+
+### Added & Improved
+- **✨ Windows 桌面悬浮宠彻底消除锯齿（Win32 GDI+ `UpdateLayeredWindow` 32-bit 真抗锯齿）**：
+  - 告别 Tkinter `-transparentcolor` 1-bit 锯齿，改用 Windows 原生 `gdiplus.dll` + `PixelFormat32bppPARGB` 每像素 8-bit 半透明合成；深色/浅色主题背景全部丝滑零锯齿，支持 4K/HiDPI 自动缩放清晰气泡与浮动粒子。
+- **🎬 全端弹簧物理动画 & 自主巡游状态机（彻底告别生硬动作与平移）**：
+  - 桌面悬浮宠、Antigravity 内嵌卡片、DSH 伴生挂件全部升级二阶弹簧物理（真实 Q 弹回弹压扁/拉伸/倾斜）；
+  - 巡游模式升级为真实自主行为状态机（`walk` 弹跳步态+左右朝向翻转+迈步倾角+星光脚印 / `hop_skip` 开心双连跳冲刺 / `look_around` 停步左右张望冒泡 / `twirl` 转圈撒星）；
+  - 趣味互动全面加戏：猜拳三拍蓄力颠簸再揭晓胜负、星光变魔术旋转蓄力爆发环形星尘、唱歌打 call 多段左右踩点热舞+音符飘飞、摸狐耳/rua 尾巴/戳脸颊/投喂各有专属弹性反馈。
+- **🧩 DSH 彻底解决「打不开完整互动面板」与「巡游无反应」**：
+  - 注册官方 `tool.call.toolview` (`gemini_pet_open`) + `conversation.chat.turnTail`（即使 DSH 折叠工具行，完整 2 栏互动卡片仍直接展示在 AI 回复正下方！）+ `ReactDOM.createPortal` 顶层弹窗；
+  - 修复 DSH 巡游模式仅限 `composer` 模式且未命中输入框时静默失效的问题，现在 `composer` 与 `free` 模式下均可一键流畅巡游，并新增悬浮快捷栏 `🎤唱歌` / `🚶巡游`。
+
+### Fixed
+- **修复 4K/HiDPI 下快捷对话窗跑到屏幕外**：按显示器 `rcWork` 物理工作区与 DPI 缩放比换算 DIP 传参，清理 Chromium 旧坐标缓存，并在启动后通过 Win32 `SetWindowPos` 二次校验拉回当前显示器可视区内。
+- **修复 `Lv.12 undefined` 称号显示**：扩充 `LEVEL_TITLES` 至 Lv.12（`星穹守护者` / `星海永恒之约`）并全处安全钳位。
+
+## [5.3.0] - 2026-12-23
+
+### Added & Fixed
+- **2K 零白边精细抠图 + 192×192 HD 像素体素风**：清理发丝夹缝封闭白块与暗底浅色白边，像素体素网格升至 192×192。
+- **原生 Edge `--app=` 快捷对话窗**：彻底解决 Tkinter 中文输入法与底部输入框被裁切问题。
+- **新增游乐场玩法**：接星糖大作战、剪刀石头布、唱歌打 call、星光变魔术、每日委托、多部位互动与 DSH 高清无模糊渲染。
+
 ## [5.2.0] - 2026-12-23
 
 ### Added

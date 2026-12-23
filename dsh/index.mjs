@@ -35,6 +35,7 @@ const APP_HTML_PATH = path.join(PLUGIN_ROOT, "app", "pet-mcp-app.html");
 const ASSETS_DIR = path.join(PLUGIN_ROOT, "assets");
 const GLOBAL_DATA_DIR = path.join(os.homedir(), ".gemini", "config", "starlight-gemini-pet-data");
 const STATE_FILE = path.join(GLOBAL_DATA_DIR, "pet_state.json");
+const PANEL_SIGNAL_FILE = path.join(GLOBAL_DATA_DIR, "dsh_panel_signal.json");
 
 const MIME = {
   ".png": "image/png",
@@ -369,12 +370,59 @@ export function apply(ctx, config = {}) {
     toolName: "",
     turnTools: 0,
     turnStartedAt: 0,
+    currentTurn: null,
+    panelTurns: new Set(),
     contextWindow: 0,
     lastTokens: 0,
     openPanelSeq: 0,
+    openPanelAt: 0,
     openChatSeq: 0,
     updatedAt: Date.now(),
   };
+
+  function emitPanelSignal(turnId = null) {
+    live.openPanelSeq += 1;
+    live.openPanelAt = Date.now();
+    const tKey = turnId !== null && turnId !== undefined ? String(turnId) : (live.currentTurn !== null && live.currentTurn !== undefined ? String(live.currentTurn) : null);
+    if (tKey) {
+      live.panelTurns.add(tKey);
+      if (live.panelTurns.size > 30) {
+        const first = live.panelTurns.values().next().value;
+        live.panelTurns.delete(first);
+      }
+    }
+    try {
+      ensureDataDir();
+      fs.writeFileSync(
+        PANEL_SIGNAL_FILE,
+        JSON.stringify({
+          seq: live.openPanelSeq,
+          ts: live.openPanelAt,
+          panelTurns: Array.from(live.panelTurns),
+        }),
+        "utf8"
+      );
+    } catch (_) {}
+  }
+
+  function readMergedPanelSignal() {
+    let seq = live.openPanelSeq;
+    let ts = live.openPanelAt;
+    const turns = new Set(live.panelTurns);
+    try {
+      if (fs.existsSync(PANEL_SIGNAL_FILE)) {
+        const disk = JSON.parse(fs.readFileSync(PANEL_SIGNAL_FILE, "utf8"));
+        if (disk && typeof disk.ts === "number" && disk.ts > ts) {
+          ts = disk.ts;
+          seq = Math.max(seq, Number(disk.seq || 0));
+        }
+        if (Array.isArray(disk?.panelTurns)) {
+          for (const t of disk.panelTurns) turns.add(String(t));
+        }
+      }
+    } catch (_) {}
+    return { seq, ts, panelTurns: Array.from(turns) };
+  }
 
   function setBubble(text, pose = null, ms = 5500) {
     live.bubble = String(text || "").slice(0, 140);
@@ -394,6 +442,9 @@ export function apply(ctx, config = {}) {
         live.activity = "thinking";
         live.pose = "idle";
         live.turnStartedAt = Date.now();
+        if (data.turn !== undefined && data.turn !== null) {
+          live.currentTurn = data.turn;
+        }
         live.turnTools = 0;
         live.toolName = "";
         setBubble("正在认真帮主人思考中… ✨", "idle", 4000);
@@ -401,9 +452,15 @@ export function apply(ctx, config = {}) {
       case "tool/call": {
         live.activity = "tool";
         live.turnTools += 1;
+        if (data.turn !== undefined && data.turn !== null) {
+          live.currentTurn = data.turn;
+        }
         const rawName = String(data.name || "工具");
         const shortName = rawName.split("/").pop().split(":").pop();
         live.toolName = TOOL_LABELS[shortName] || shortName;
+        if (shortName === "gemini_pet_open") {
+          live.panelTurns.add(String(data.turn ?? live.currentTurn ?? ""));
+        }
         setBubble(`正在「${live.toolName}」中… 🛠️`, "cheer", 4500);
         break;
       }
@@ -482,7 +539,7 @@ export function apply(ctx, config = {}) {
           return { kind: r.ok ? "success" : "error", text: r.message };
         }
         if (sub === "panel" || sub === "modal") {
-          live.openPanelSeq += 1;
+          emitPanelSignal();
           setBubble("完整互动面板已展开，快跟我玩吧 ✨", "cheer", 4000);
           return { kind: "success", text: `已为你展开 Gemini 娘弹窗互动面板（Lv.${st.level} · ${st.coins} 星币）✨` };
         }
@@ -575,11 +632,11 @@ export function apply(ctx, config = {}) {
           const r = controlFloatingDesktopPet({ enabled: false });
           return { ok: !!r.ok, message: r.message };
         }
-        live.openPanelSeq += 1;
-        setBubble("完整互动面板已展开，快跟我玩吧 ✨", "cheer", 4500);
+        emitPanelSignal();
+        setBubble("完整互动面板已直接展开在对话中啦，快跟我玩吧 ✨", "cheer", 4500);
         return {
           ok: true,
-          message: `已在 DeepSeek Harness 内弹出 Gemini 娘完整互动面板（Lv.${st.level} · ${st.coins} 星币）✨\n提示：随时可点对话右上角「🦊 Gemini娘」按钮展开面板，或直接发送指令 \`/gemini-pet\` 把互动卡片内嵌到当前对话流中！`,
+          message: `已在 DeepSeek Harness 对话中直接嵌入并展开 Gemini 娘完整互动面板（Lv.${st.level} · ${st.coins} 星币）✨\n提示：随时可点对话右上角「🦊 Gemini娘」按钮或发送 \`/gemini-pet\` 再次唤出！`,
         };
       },
     })
@@ -825,6 +882,30 @@ export function apply(ctx, config = {}) {
       }),
       ctx.webServer.register({
         kind: "exact",
+        path: "/gemini-pet/api/sing",
+        handler: async (req, res) => {
+          if (req.method !== "POST") return sendJson(res, 405, { error: "POST only" });
+          const cur = readState();
+          if ((cur.energy || 0) < 8) {
+            const line = "嗓子累啦（精力不足 8%），打开面板哄我补觉再唱歌吧 💤";
+            setBubble(line, "sleep", 3200);
+            return sendJson(res, 200, { ok: false, line, state: cur });
+          }
+          cur.sulking = false;
+          cur.energy = Math.max(0, (cur.energy || 80) - 8);
+          cur.mood = Math.min(100, (cur.mood || 80) + 16);
+          cur.coins = (cur.coins || 0) + 12;
+          cur.xp = (cur.xp || 0) + 16;
+          cur.stats = cur.stats || {};
+          cur.stats.coinsEarned = (cur.stats.coinsEarned || 0) + 12;
+          const saved = writeState(cur, false);
+          const line = "🎤 ♪ 啦啦啦~ 星芒异瞳为你打 call！心情 +16% · +12🪙 ♫✨";
+          setBubble(line, "cheer", 4200);
+          return sendJson(res, 200, { ok: true, line, state: saved });
+        },
+      }),
+      ctx.webServer.register({
+        kind: "exact",
         path: "/gemini-pet/api/say",
         handler: async (req, res) => {
           if (req.method !== "POST") return sendJson(res, 405, { error: "POST only" });
@@ -840,6 +921,7 @@ export function apply(ctx, config = {}) {
         handler: (_req, res) => {
           const st = readState();
           const now = Date.now();
+          const sig = readMergedPanelSignal();
           const bubble = live.bubbleUntil > now ? live.bubble : "";
           const pose = live.bubbleUntil > now ? live.pose : st.sulking ? "poke" : "idle";
           const contextPct =
@@ -854,7 +936,10 @@ export function apply(ctx, config = {}) {
               bubble,
               toolName: live.toolName,
               contextPct,
-              openPanelSeq: live.openPanelSeq,
+              openPanelSeq: sig.seq,
+              openPanelAt: sig.ts,
+              panelTurns: sig.panelTurns,
+              currentTurn: live.currentTurn,
               openChatSeq: live.openChatSeq,
             },
             t: now,

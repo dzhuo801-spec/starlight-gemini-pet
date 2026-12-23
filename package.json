@@ -1,7 +1,7 @@
 {
   "name": "dsh-starlight-gemini-pet",
-  "version": "5.3.0",
-  "description": "星芒异瞳狐耳 Gemini 娘 AI 电子宠物 v5.3（Antigravity + DeepSeek Harness 双平台原生支持）：2K 零白边精细抠图 + 192px HD 像素体素风一键切换；Chromium 原生中文输入法快捷对话窗；DSH 顶栏一键开关 + `/gemini-pet` 对话内嵌卡片 + 贴合输入框伴生挂件；新增接星糖街机、剪刀石头布、唱歌打call、星光变魔术、每日委托与多部位互动。",
+  "version": "5.4.0",
+  "description": "星芒异瞳狐耳 Gemini 娘 AI 电子宠物 v5.4（Antigravity + DeepSeek Harness 双平台原生支持）：DSH 原生 toolview + turnTail 对话内嵌完整互动卡片 + Portal 弹窗；全端 60fps 弹簧物理动作与自主巡游状态机；Win32 GDI+ 真每像素抗锯齿悬浮桌宠与 4K 高分屏防跑屏快捷对话窗。",
   "license": "MIT",
   "type": "module",
   "author": "dzhuo801-spec",

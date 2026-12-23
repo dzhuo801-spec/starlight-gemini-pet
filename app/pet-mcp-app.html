@@ -398,6 +398,7 @@
           <div class="hud-group">
             <button id="aiChatBtn" type="button" class="hud-icon-btn active" title="和 Gemini 娘 AI 聊天（支持 DeepSeek / Gemini / 任意 API）">💬 聊天</button>
             <button id="playBtn" type="button" class="hud-icon-btn" title="趣味游乐场（接星糖 / 猜拳 / 唱歌 / 变魔术 / 每日委托）">🎮</button>
+            <button id="patrolStageBtn" type="button" class="hud-icon-btn" title="舞台巡游模式（蹦蹦跳跳、张望、转圈撒星！）">🚶</button>
             <button id="shopBtn" type="button" class="hud-icon-btn" title="星光市场商店">🏪</button>
             <button id="workBtn" type="button" class="hud-icon-btn" title="打工赚星币">💼</button>
             <button id="styleToggleBtn" type="button" class="hud-icon-btn" title="切换 2K 高清原版 / HD 像素体素风">✨原版</button>
@@ -927,8 +928,13 @@ container holding the app. Specify either width or maxWidth, and either height o
 
     const LEVEL_TITLES = [
       "初遇星光", "软萌狐耳", "星糖搭档", "代码小棉袄", "傲娇粘人精",
-      "灵感捕手", "深夜伴读官", "星河密友", "异瞳双星", "永恒星海契约"
+      "灵感捕手", "深夜伴读官", "星河密友", "异瞳双星", "永恒星海契约",
+      "星穹守护者", "星海永恒之约"
     ];
+    function getLevelTitle(lv) {
+      const idx = clamp((Number(lv) || 1) - 1, 0, LEVEL_TITLES.length - 1);
+      return LEVEL_TITLES[idx];
+    }
 
     const FOODS = [
       { id: "rice",    icon: "🍚", name: "香喷大米", price: 0,   free: true, hunger: 22, mood: 5,  energy: 3,  xp: 6,  desc: "无限免费 · +22饱 +5心", line: "啊呜~ 热腾腾的大米永远吃不腻！🍚" },
@@ -1148,7 +1154,11 @@ container holding the app. Specify either width or maxWidth, and either height o
     const BASE_FLOOR_Y = 24, PET_W = 174;
     let petX = 0.5, petY = 0, petVy = 0, petFacing = 1, targetX = null;
     let scaleX = 1, scaleY = 1, rotDeg = 0;
+    let sxVel = 0, syVel = 0, rotVel = 0;
+    let animMode = "", animElapsed = 0, animDur = 0;
+    let patrolMode = false, patrolState = "walk", patrolStateTimer = 0, patrolDir = 1, walkPhase = 0, stepFxAccum = 0;
     let currentPose = "idle", poseTimer = 0;
+    function startAnim(mode, dur) { animMode = mode; animElapsed = 0; animDur = dur; }
     let isSleeping = false, isDragging = false, dragMoved = false;
     let dragStartX = 0, dragStartY = 0, dragOffsetX = 0, dragOffsetY = 0;
     let lastPatRubX = null, patRubAccum = 0, speechTimer = null, zzzAccum = 0;
@@ -1273,7 +1283,7 @@ container holding the app. Specify either width or maxWidth, and either height o
         sfx.fanfare();
         const px = petX * stageW, py = stageH - getFloorOffset() - petY - 122;
         ["✨", "💖", "🪙", "🎉", "⭐"].forEach((e, i) => setTimeout(() => spawnFx(e, px + (i - 2) * 26, py - (i % 2) * 16), i * 65));
-        say(`亲密升级！Lv.${state.level}「${LEVEL_TITLES[state.level - 1]}」奖励 +50🪙 ♡`, 4800);
+        say(`亲密升级！Lv.${state.level}「${getLevelTitle(state.level)}」奖励 +50🪙 ♡`, 4800);
       }
       saveState(true);
       updateUI();
@@ -1586,7 +1596,7 @@ container holding the app. Specify either width or maxWidth, and either height o
       document.getElementById("valXp").textContent = isMax ? "MAX ♡" : `${Math.round(state.xp)}/${need}`;
       document.getElementById("barXp").style.width = isMax ? "100%" : `${clamp((state.xp / need) * 100, 0, 100)}%`;
 
-      levelBadge.textContent = `Lv.${state.level} ${LEVEL_TITLES[state.level - 1]}`;
+      levelBadge.textContent = `Lv.${state.level} ${getLevelTitle(state.level)}`;
       muteBtn.textContent = sfx.muted ? "🔇" : "🔊";
       document.getElementById("sleepBtnText").textContent = isSleeping ? "唤醒" : "哄睡";
       document.getElementById("pomoBtnText").textContent = pomo.running ? "暂停" : "陪写";
@@ -1681,7 +1691,8 @@ container holding the app. Specify either width or maxWidth, and either height o
       const forgiveLine = noteUserInteraction(true);
       const lowBody = state.hunger < 10 || state.energy < 10;
       sfx.purr(); setPose(lowBody ? "sleep" : "pat", 1.9);
-      scaleX = 1.12; scaleY = 0.89;
+      scaleX = 1.20; scaleY = 0.82; rotVel += (Math.random() > 0.5 ? 1 : -1) * 95;
+      startAnim("pat", 1.15);
       state.stats.pats += 1;
       bumpQuest("pat", 1);
       state.mood = clamp(state.mood + (lowBody ? 2 : 6), 0, 100);
@@ -1691,6 +1702,7 @@ container holding the app. Specify either width or maxWidth, and either height o
       const y = cy ? cy - rect.top : stageH - getFloorOffset() - petY - 135;
       const isEarRub = cy && (y < stageH - getFloorOffset() - petY - 138 * getUserScale());
       spawnFx(isEarRub ? "🦊" : "💖", x + (Math.random() * 20 - 10), y - 6);
+      spawnFx("✨", x + (Math.random() * 34 - 17), y - 18);
       if (forgiveLine) say(forgiveLine, 3400);
       else if (state.hunger < 10) say("唔…摸头很舒服，但肚子快饿晕啦，先喂我吃点东西吧 🍚", 3400);
       else if (state.energy < 10) say("唔喵…困得睁不开眼啦，摸完头哄我睡觉好不好 💤", 3400);
@@ -1702,7 +1714,8 @@ container holding the app. Specify either width or maxWidth, and either height o
       wakeUp(true); consecutivePokes = 0;
       const forgiveLine = noteUserInteraction(true);
       sfx.sparkle(); setPose("cheer", 2.0);
-      scaleX = 1.14; scaleY = 0.88; petVy = 135;
+      scaleX = 0.86; scaleY = 1.18; petVy = 215; rotVel += 120;
+      startAnim("tail", 1.3);
       state.stats.pats += 1;
       bumpQuest("pat", 1);
       state.mood = clamp(state.mood + 8, 0, 100);
@@ -1710,7 +1723,7 @@ container holding the app. Specify either width or maxWidth, and either height o
       const rect = stage.getBoundingClientRect();
       const x = cx ? cx - rect.left : petX * stageW;
       const y = cy ? cy - rect.top : stageH - getFloorOffset() - petY - 60;
-      spawnFx("✨", x - 14, y - 8); spawnFx("💜", x + 16, y - 16);
+      spawnFx("✨", x - 14, y - 8); spawnFx("💜", x + 16, y - 16); spawnFx("⭐", x, y - 24);
       say(forgiveLine || pick([
         "哇呀！rua 蓬松大尾巴最舒服啦！隐藏彩蛋 +4🪙 ✨",
         "狐尾毛茸茸的吧~ 只给主人摸哦 ♡ +4🪙",
@@ -1722,7 +1735,8 @@ container holding the app. Specify either width or maxWidth, and either height o
       wakeUp(true); consecutivePokes += 1;
       const forgiveLine = noteUserInteraction(false);
       sfx.poke(); setPose("poke", 1.8);
-      scaleX = 0.87; scaleY = 1.11; rotDeg = (Math.random() > 0.5 ? 1 : -1) * 7;
+      scaleX = 0.82; scaleY = 1.18; rotDeg = (Math.random() > 0.5 ? 1 : -1) * 12;
+      startAnim("poke", 0.95);
       state.stats.pokes += 1;
       if (consecutivePokes >= 4) {
         state.mood = clamp(state.mood - 3, 0, 100);
@@ -1751,7 +1765,7 @@ container holding the app. Specify either width or maxWidth, and either height o
       const forgiveLine = noteUserInteraction(true);
       sfx.munch(); spawnFoodArc(f.icon);
       setTimeout(() => {
-        setPose("eat", 2.3); scaleX = 1.09; scaleY = 0.93;
+        setPose("eat", 2.3); scaleX = 1.16; scaleY = 0.86; startAnim("eat", 1.7);
         const px = petX * stageW, py = stageH - getFloorOffset() - petY - 108;
         spawnFx("✨", px - 22, py); spawnFx("💛", px + 24, py - 10);
         if (f.starRain) {
@@ -2037,29 +2051,42 @@ container holding the app. Specify either width or maxWidth, and either height o
       const labels = { rock: "✊石头", scissors: "✌️剪刀", paper: "🖐️布" };
       const petChoice = pick(opts);
       bumpQuest("game", 1);
-      let msg = "";
-      if (userChoice === petChoice) {
-        sfx.pop(); setPose("pat", 2.0);
-        addCoins(6, true); addXp(8);
-        msg = `你出 ${labels[userChoice]} vs 我出 ${labels[petChoice]} → 默契平局！+6🪙 ✨`;
-      } else if ((userChoice === "rock" && petChoice === "scissors") || (userChoice === "scissors" && petChoice === "paper") || (userChoice === "paper" && petChoice === "rock")) {
-        rpsStreak += 1;
-        state.stats.rpsWins = (state.stats.rpsWins || 0) + 1;
-        const bonus = Math.min(40, 18 + (rpsStreak - 1) * 5);
-        sfx.fanfare(); setPose("poke", 2.2);
-        state.mood = clamp(state.mood + 8, 0, 100);
-        addCoins(bonus, true); addXp(16);
-        msg = `你出 ${labels[userChoice]} vs 我出 ${labels[petChoice]} → 主人赢啦（${rpsStreak}连胜）！奖励 +${bonus}🪙 🎉`;
-      } else {
-        rpsStreak = 0;
-        sfx.sparkle(); setPose("cheer", 2.2);
-        state.mood = clamp(state.mood + 10, 0, 100);
-        addCoins(4, true); addXp(7);
-        msg = `你出 ${labels[userChoice]} vs 我出 ${labels[petChoice]} → Gemini 娘获胜！安慰奖 +4🪙 ✌`;
-      }
-      document.getElementById("rpsResultMsg").textContent = msg;
-      renderPlayModal();
-      say(msg, 3600);
+      sfx.pop(); setPose("cheer", 0.9); startAnim("rps", 0.72);
+      const resEl = document.getElementById("rpsResultMsg");
+      if (resEl) resEl.textContent = "剪刀…石头…布！！✊✌️🖐️";
+      say("剪刀…石头…布！！✊✌️🖐️", 900);
+      setTimeout(() => {
+        let msg = "";
+        const px = petX * stageW, py = stageH - getFloorOffset() - petY - 125;
+        if (userChoice === petChoice) {
+          sfx.pop(); setPose("pat", 2.0);
+          scaleX = 1.16; scaleY = 0.86; rotDeg = 9; startAnim("pat", 0.9);
+          spawnFx("✨", px - 18, py); spawnFx("🤝", px + 18, py - 8);
+          addCoins(6, true); addXp(8);
+          msg = `你出 ${labels[userChoice]} vs 我出 ${labels[petChoice]} → 默契平局！+6🪙 ✨`;
+        } else if ((userChoice === "rock" && petChoice === "scissors") || (userChoice === "scissors" && petChoice === "paper") || (userChoice === "paper" && petChoice === "rock")) {
+          rpsStreak += 1;
+          state.stats.rpsWins = (state.stats.rpsWins || 0) + 1;
+          const bonus = Math.min(40, 18 + (rpsStreak - 1) * 5);
+          sfx.fanfare(); setPose("poke", 2.2);
+          scaleX = 0.84; scaleY = 1.18; petVy = 225; rotVel += 140; startAnim("poke", 0.85);
+          ["🎉", "⭐", "🪙", "✨"].forEach((e, i) => setTimeout(() => spawnFx(e, px + (i - 1.5) * 26, py - (i % 2) * 18), i * 55));
+          state.mood = clamp(state.mood + 8, 0, 100);
+          addCoins(bonus, true); addXp(16);
+          msg = `你出 ${labels[userChoice]} vs 我出 ${labels[petChoice]} → 主人赢啦（${rpsStreak}连胜）！奖励 +${bonus}🪙 🎉`;
+        } else {
+          rpsStreak = 0;
+          sfx.sparkle(); setPose("cheer", 2.2);
+          scaleX = 1.18; scaleY = 0.84; petVy = 195; startAnim("tail", 1.1);
+          spawnFx("✌️", px, py - 10); spawnFx("💫", px + 22, py);
+          state.mood = clamp(state.mood + 10, 0, 100);
+          addCoins(4, true); addXp(7);
+          msg = `你出 ${labels[userChoice]} vs 我出 ${labels[petChoice]} → Gemini 娘获胜！安慰奖 +4🪙 ✌`;
+        }
+        if (resEl) resEl.textContent = msg;
+        renderPlayModal();
+        say(msg, 3600);
+      }, 620);
     }
 
     function startStarCatchGame() {
@@ -2074,7 +2101,7 @@ container holding the app. Specify either width or maxWidth, and either height o
       starGameBadge.classList.remove("hidden");
       starGameHud.textContent = "0分 · 15s";
       bumpQuest("game", 1);
-      sfx.fanfare(); setPose("cheer", 2.0);
+      sfx.fanfare(); setPose("cheer", 2.0); petVy = 175; scaleX = 0.88; scaleY = 1.14;
       say("⭐ 接星糖大作战开始！左右移动鼠标带我接星星和宝石，躲开小虫子 🐛✨", 3600);
       updateUI();
     }
@@ -2088,11 +2115,13 @@ container holding the app. Specify either width or maxWidth, and either height o
       state.mood = clamp(state.mood + 18, 0, 100);
       state.stats.sings = (state.stats.sings || 0) + 1;
       bumpQuest("talent", 1);
-      danceTimer = 4.2; danceNoteAccum = 0;
+      danceTimer = 4.4; danceNoteAccum = 0;
+      startAnim("sing", 4.4);
+      petVy = 170; scaleX = 0.88; scaleY = 1.15;
       playStarlightMelody();
-      setPose("cheer", 4.2);
+      setPose("cheer", 4.4);
       addCoins(12, true); addXp(16);
-      say("🎤 ♪ 啦啦啦~ 星芒异瞳专属打 call 舞台！心情 +18% · +12🪙 ♫✨", 4200);
+      say("🎤 ♪ 啦啦啦~ 星芒异瞳专属打 call 舞台！心情 +18% · +12🪙 ♫✨", 4400);
       updateUI();
     }
 
@@ -2110,33 +2139,59 @@ container holding the app. Specify either width or maxWidth, and either height o
       state.energy = clamp(state.energy - 6, 0, 100);
       state.stats.magicCasts = (state.stats.magicCasts || 0) + 1;
       bumpQuest("talent", 1);
-      const px = petX * stageW, py = stageH - getFloorOffset() - petY - 90;
-      ["🪄", "✨", "🌟", "💫", "🎀"].forEach((em, i) => setTimeout(() => spawnFx(em, px + (i - 2) * 28, py - (i % 2) * 20), i * 65));
-      const roll = Math.random();
-      if (roll < 0.45) {
-        const bonus = 18 + Math.floor(Math.random() * 25);
-        sfx.fanfare(); setPose("cheer", 2.8);
-        state.mood = clamp(state.mood + 12, 0, 100);
-        addCoins(bonus, true); addXp(15);
-        say(`🪄 星光变魔术大成功！天降 +${bonus}🪙 闪亮星币雨 ✨`, 4200);
-      } else if (roll < 0.78) {
-        const gift = pick([FOODS[1], FOODS[2], FOODS[3], FOODS[4], FOODS[6]]);
-        state.inventory[gift.id] = (state.inventory[gift.id] || 0) + 1;
-        sfx.sparkle(); setPose("eat", 2.6);
-        state.mood = clamp(state.mood + 10, 0, 100);
-        addCoins(6, true); addXp(14);
-        say(`🪄 叮咚！从星光礼帽里变出 1 份「${gift.icon} ${gift.name}」+6🪙 ✨`, 4200);
+      sfx.pop(); setPose("cheer", 2.8); startAnim("magic", 1.8);
+      say("🪄 星芒魔法咏唱中… 3、2、1！", 800);
+      setTimeout(() => {
+        petVy = 240; scaleX = 1.24; scaleY = 0.78;
+        const px = petX * stageW, py = stageH - getFloorOffset() - petY - 96;
+        ["🪄", "✨", "🌟", "💫", "🎀", "⭐", "💖", "🌈"].forEach((em, i) => {
+          const ang = (i / 8) * Math.PI * 2;
+          setTimeout(() => spawnFx(em, px + Math.cos(ang) * 44, py + Math.sin(ang) * 28), i * 45);
+        });
+        const roll = Math.random();
+        if (roll < 0.45) {
+          const bonus = 18 + Math.floor(Math.random() * 25);
+          sfx.fanfare(); setPose("cheer", 2.8);
+          state.mood = clamp(state.mood + 12, 0, 100);
+          addCoins(bonus, true); addXp(15);
+          say(`🪄 星光变魔术大成功！天降 +${bonus}🪙 闪亮星币雨 ✨`, 4200);
+        } else if (roll < 0.78) {
+          const gift = pick([FOODS[1], FOODS[2], FOODS[3], FOODS[4], FOODS[6]]);
+          state.inventory[gift.id] = (state.inventory[gift.id] || 0) + 1;
+          sfx.sparkle(); setPose("eat", 2.6); startAnim("eat", 1.5);
+          state.mood = clamp(state.mood + 10, 0, 100);
+          addCoins(6, true); addXp(14);
+          say(`🪄 叮咚！从星光礼帽里变出 1 份「${gift.icon} ${gift.name}」+6🪙 ✨`, 4200);
+        } else {
+          sfx.fanfare(); setPose("pat", 2.8); startAnim("pat", 1.4);
+          state.mood = clamp(state.mood + 22, 0, 100);
+          addCoins(10, true); addXp(25);
+          say("🪄 彩虹狐尾星尘大爆发！心情 +22% · +25XP · +10🪙 🌈✨", 4200);
+        }
+        updateUI();
+      }, 560);
+    }
+
+    function toggleStagePatrol() {
+      patrolMode = !patrolMode;
+      const btn = document.getElementById("patrolStageBtn");
+      if (btn) btn.classList.toggle("active", patrolMode);
+      if (patrolMode) {
+        wakeUp(true);
+        patrolState = "walk";
+        patrolStateTimer = 2.8 + Math.random() * 2.2;
+        petVy = 155; scaleX = 0.88; scaleY = 1.14;
+        sfx.sparkle();
+        say("🚶 舞台巡游开启！看我蹦蹦跳跳巡逻撒星尘 ✨", 3000);
       } else {
-        sfx.fanfare(); setPose("pat", 2.8);
-        state.mood = clamp(state.mood + 22, 0, 100);
-        addCoins(10, true); addXp(25);
-        say("🪄 彩虹狐尾星尘大爆发！心情 +22% · +25XP · +10🪙 🌈✨", 4200);
+        targetX = null;
+        say("巡游暂停，乖乖陪主人待机 ✨", 2200);
       }
-      updateUI();
     }
 
     // ---- Bindings ----
     document.getElementById("playBtn").addEventListener("click", () => openModal("playModal"));
+    document.getElementById("patrolStageBtn").addEventListener("click", toggleStagePatrol);
     document.getElementById("openPlayModalBtn").addEventListener("click", () => openModal("playModal"));
     document.querySelectorAll("[data-playtab]").forEach(b => b.addEventListener("click", () => { currentPlayTab = b.dataset.playtab; renderPlayModal(); }));
     document.querySelectorAll("[data-rps]").forEach(b => b.addEventListener("click", () => playRpsGame(b.dataset.rps)));
@@ -2254,7 +2309,7 @@ container holding the app. Specify either width or maxWidth, and either height o
     muteBtn.addEventListener("click", () => { sfx.muted = !sfx.muted; state.muted = sfx.muted; saveState(true); updateUI(); if (!sfx.muted) sfx.pop(); });
     sendChatBtn.addEventListener("click", async () => {
       if (!mcpHost || !mcpHost.canMessage) return;
-      const ok = await mcpHost.sendChat(`Gemini 娘（Lv.${state.level} ${LEVEL_TITLES[state.level - 1]}，拥有 ${state.coins} 星币，穿搭：${(OUTFITS.find(o => o.id === state.outfit) || OUTFITS[0]).name}）向你打招呼啦！`);
+      const ok = await mcpHost.sendChat(`Gemini 娘（Lv.${state.level} ${getLevelTitle(state.level)}，拥有 ${state.coins} 星币，穿搭：${(OUTFITS.find(o => o.id === state.outfit) || OUTFITS[0]).name}）向你打招呼啦！`);
       if (ok) { sfx.sparkle(); say("已经帮主人发到对话里啦 💬✨"); }
     });
 
@@ -2459,40 +2514,149 @@ container holding the app. Specify either width or maxWidth, and either height o
         }
       }
 
-      // Sing & Dance rhythmic animation
+      // Sing & Dance rhythmic multi-phase choreography
+      let danceBob = 0;
+      let danceTilt = 0;
       if (danceTimer > 0) {
         danceTimer -= dt;
         danceNoteAccum += dt;
-        rotDeg = Math.sin(t * 14) * 10;
-        if (danceNoteAccum >= 0.42) {
+        const beat = Math.sin(t * 10.5);
+        danceTilt = beat * 11.5;
+        danceBob = Math.abs(beat) * 12;
+        petX = clamp(petX + Math.cos(t * 3.2) * (58 / stageW) * dt, 0.16, 0.84);
+        petFacing = Math.sin(t * 2.1) >= 0 ? 1 : -1;
+        if (danceNoteAccum >= 0.34) {
           danceNoteAccum = 0;
-          const px = petX * stageW, py = stageH - fl - petY - 120 * getUserScale();
-          spawnFx(pick(["♪", "♫", "✦", "♡"]), px + (Math.random() * 80 - 40), py);
+          const px = petX * stageW, py = stageH - fl - petY - 125 * getUserScale();
+          spawnFx(pick(["♪", "♫", "✦", "♡", "🌟"]), px + (Math.random() * 90 - 45), py);
         }
       }
 
-      // Autonomous gentle wander (only in full mode so corner Fumo position stays docked!)
-      if (state.displayMode !== "corner" && !starGame.active && !yarn.active && !wand.active && bubbles.length === 0 && !isDragging && !isSleeping && !pomo.running && !activeJob && currentPose === "idle") {
-        wanderTick -= dt;
-        if (wanderTick <= 0) { wanderTick = 7 + Math.random() * 6; targetX = 0.24 + Math.random() * 0.52; }
-        if (targetX !== null) {
-          const d = targetX - petX;
-          if (Math.abs(d) > 0.012) { petFacing = d > 0 ? 1 : -1; petX += Math.sign(d) * (58 / stageW) * dt; }
-          else targetX = null;
+      // Rich Autonomous Patrol / Wander State Machine (NO MORE FLAT SLIDING!)
+      let walkingNow = false;
+      let walkHop = 0;
+      let walkTilt = 0;
+      let walkSquash = 0;
+      if (state.displayMode !== "corner" && !starGame.active && !yarn.active && !wand.active && bubbles.length === 0 && !isDragging && !isSleeping && !pomo.running && !activeJob && danceTimer <= 0) {
+        if (patrolMode) {
+          patrolStateTimer -= dt;
+          if (patrolStateTimer <= 0) {
+            const r = Math.random();
+            if ((patrolState === "walk" || patrolState === "hop_skip") && r < 0.38) {
+              patrolState = "look_around";
+              patrolStateTimer = 2.0 + Math.random() * 1.8;
+              if (Math.random() < 0.45) say(pick(["巡逻中~ 舞台星光一切正常 ✨", "哒哒哒~ 发现一颗野生星星 ⭐", "甩甩大尾巴，巡游真开心 🦊♡"]), 2400);
+            } else if (r < 0.56) {
+              patrolState = "twirl";
+              patrolStateTimer = 0.9;
+              petVy = 175; setPose("cheer", 0.9);
+              spawnFx("✨", petX * stageW, stageH - fl - 110);
+            } else if (r < 0.78) {
+              patrolState = "hop_skip";
+              patrolStateTimer = 1.5 + Math.random() * 1.3;
+              if (Math.random() < 0.35) patrolDir *= -1;
+              setPose("cheer", 1.5);
+            } else {
+              patrolState = "walk";
+              patrolStateTimer = 2.6 + Math.random() * 2.2;
+              if (Math.random() < 0.25) patrolDir *= -1;
+            }
+          }
+          if (patrolState === "walk" || patrolState === "hop_skip") {
+            const spd = patrolState === "hop_skip" ? 132 : 84;
+            petX += patrolDir * (spd / stageW) * dt;
+            if (petX >= 0.85) { petX = 0.85; patrolDir = -1; }
+            if (petX <= 0.15) { petX = 0.15; patrolDir = 1; }
+            petFacing = patrolDir > 0 ? 1 : -1;
+            walkingNow = true;
+            walkPhase += dt * (patrolState === "hop_skip" ? 13.5 : 9.4);
+            const arc = Math.abs(Math.sin(walkPhase));
+            walkHop = arc * (patrolState === "hop_skip" ? 16 : 9.5);
+            walkTilt = Math.sin(walkPhase) * (patrolState === "hop_skip" ? 10 : 7.2);
+            walkSquash = (0.5 - arc) * (patrolState === "hop_skip" ? 0.14 : 0.09);
+            stepFxAccum += dt;
+            if (stepFxAccum >= (patrolState === "hop_skip" ? 0.38 : 0.62)) {
+              stepFxAccum = 0;
+              spawnFx(patrolState === "hop_skip" ? "✨" : "✦", petX * stageW - petFacing * 16, stageH - fl - 12);
+            }
+          } else if (patrolState === "look_around") {
+            petFacing = Math.floor(patrolStateTimer * 1.3) % 2 === 0 ? -1 : 1;
+            walkTilt = Math.sin(t * 4.5) * 4;
+          } else if (patrolState === "twirl") {
+            petFacing = Math.floor(t * 10) % 2 === 0 ? 1 : -1;
+            walkTilt = Math.sin(t * 18) * 12;
+          }
+        } else if (currentPose === "idle") {
+          wanderTick -= dt;
+          if (wanderTick <= 0) { wanderTick = 6.5 + Math.random() * 5.5; targetX = 0.20 + Math.random() * 0.60; }
+          if (targetX !== null) {
+            const d = targetX - petX;
+            if (Math.abs(d) > 0.012) {
+              petFacing = d > 0 ? 1 : -1;
+              petX += Math.sign(d) * (72 / stageW) * dt;
+              walkingNow = true;
+              walkPhase += dt * 9.0;
+              const arc = Math.abs(Math.sin(walkPhase));
+              walkHop = arc * 8.5;
+              walkTilt = Math.sin(walkPhase) * 6.5;
+              walkSquash = (0.5 - arc) * 0.08;
+            } else { targetX = null; }
+          }
         }
       }
 
-      scaleX += (1 - scaleX) * Math.min(1, dt * 11);
-      scaleY += (1 - scaleY) * Math.min(1, dt * 11);
-      rotDeg += (0 - rotDeg) * Math.min(1, dt * 9);
-      const breath = Math.sin(t * (isSleeping ? 1.6 : 3.0)) * (isSleeping ? 0.022 : 0.018);
-      const moving = (starGame.active || danceTimer > 0 || yarn.active || wand.active || bubbles.length > 0 || targetX !== null) && petY === 0 && !isSleeping;
-      const walkBob = moving ? Math.abs(Math.sin(t * 11)) * 5 : 0;
+      // Expressive active interaction spring targets
+      let tgtSx = 1 + walkSquash, tgtSy = 1 - walkSquash, tgtRot = walkTilt + danceTilt;
+      let animBob = danceBob;
+      if (animMode && animElapsed < animDur) {
+        animElapsed += dt;
+        if (animMode === "pat") {
+          tgtRot += Math.sin(animElapsed * 15) * 7.5;
+          tgtSx += Math.sin(animElapsed * 12) * 0.05;
+          tgtSy -= Math.sin(animElapsed * 12) * 0.05;
+        } else if (animMode === "tail") {
+          tgtRot += Math.sin(animElapsed * 19) * 10;
+        } else if (animMode === "poke") {
+          tgtRot += Math.sin(animElapsed * 22) * 8 * Math.max(0, 1 - animElapsed / animDur);
+        } else if (animMode === "eat") {
+          const ch = Math.abs(Math.sin(animElapsed * 11));
+          tgtSx += ch * 0.08; tgtSy -= ch * 0.06;
+          tgtRot += Math.sin(animElapsed * 7) * 3.5;
+        } else if (animMode === "rps") {
+          const bt = Math.abs(Math.sin(animElapsed * 15));
+          animBob = Math.max(animBob, bt * 12);
+          tgtRot += Math.sin(animElapsed * 15) * 9;
+          tgtSx -= bt * 0.06; tgtSy += bt * 0.07;
+        } else if (animMode === "magic") {
+          if (animElapsed < 0.56) {
+            const p = animElapsed / 0.56;
+            tgtRot += Math.sin(animElapsed * 30) * (10 + p * 9);
+            tgtSx += p * 0.14; tgtSy -= p * 0.14;
+          } else {
+            tgtRot += Math.sin(animElapsed * 11) * 6;
+          }
+        }
+      } else if (animMode) {
+        animMode = "";
+      }
+
+      // 2nd-order Spring Physics Integration (true juicy plush bounce!)
+      sxVel += ((tgtSx - scaleX) * 165 - sxVel * 14.5) * dt;
+      syVel += ((tgtSy - scaleY) * 165 - syVel * 14.5) * dt;
+      rotVel += ((tgtRot - rotDeg) * 135 - rotVel * 12.5) * dt;
+      scaleX = clamp(scaleX + sxVel * dt, 0.72, 1.32);
+      scaleY = clamp(scaleY + syVel * dt, 0.72, 1.32);
+      rotDeg = clamp(rotDeg + rotVel * dt, -24, 24);
+
+      const breath = Math.sin(t * (isSleeping ? 1.6 : 2.9)) * (isSleeping ? 0.022 : 0.017);
+      const activeMove = (starGame.active || yarn.active || wand.active || bubbles.length > 0) && petY === 0 && !isSleeping;
+      const runBob = activeMove ? Math.abs(Math.sin(t * 13)) * 8.5 : 0;
+      const totalBob = Math.max(walkHop, animBob, runBob);
 
       const petPx = petX * stageW, uSc = getUserScale();
       petActor.style.left = `${petPx - PET_W / 2}px`;
-      petActor.style.bottom = `${fl + petY + walkBob}px`;
-      petActor.style.transform = `scale(${uSc}) scaleX(${petFacing * (scaleX - breath * 0.6)}) scaleY(${scaleY + breath}) rotate(${rotDeg}deg)`;
+      petActor.style.bottom = `${fl + petY + totalBob}px`;
+      petActor.style.transform = `scale(${uSc}) scaleX(${petFacing * (scaleX - breath * 0.55)}) scaleY(${scaleY + breath}) rotate(${rotDeg}deg)`;
 
       speechWrap.style.left = `${clamp(petPx, 108, stageW - 108)}px`;
       speechWrap.style.top = `${clamp(stageH - fl - petY - 196 * uSc - 20, 42, stageH - 170)}px`;
