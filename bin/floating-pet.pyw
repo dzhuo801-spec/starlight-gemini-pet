@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-Starlight Gemini Pet v5.5 — Native Transparent Antigravity-Tracked Floating Pet
+Starlight Gemini Pet v5.2 — Native Transparent Antigravity-Tracked Floating Pet
 Supports ALL placement modes seamlessly:
   - 窗口右下角 (anchor="corner_br"):    Flush bottom-right corner of the Antigravity window
   - 输入框上方 (anchor="composer_top"): Perched directly above Antigravity's chat input composer box

@@ -1,5 +1,5 @@
 /**
- * Starlight Gemini Pet v5.4 — DeepSeek Harness (DSH) Native Companion & In-Chat Interactive Card
+ * Starlight Gemini Pet v5.2 — DeepSeek Harness (DSH) Native Companion & In-Chat Interactive Card
  *
  * Mounts in FIVE official DSH UI slots so the full 2-column interactive card (Screenshot 2 style!)
  * ALWAYS opens reliably both inline in chat AND as a top-layer portal modal:
