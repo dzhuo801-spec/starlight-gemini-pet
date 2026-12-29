@@ -2916,18 +2916,18 @@ container holding the app. Specify either width or maxWidth, and either height o
         }
       }
 
-      // Sing & Dance rhythmic multi-phase choreography
+      // Sing & Dance rhythmic multi-phase choreography (silky smooth, zero shiver!)
       let danceBob = 0;
       let danceTilt = 0;
       if (danceTimer > 0) {
         danceTimer -= dt;
         danceNoteAccum += dt;
-        const beat = Math.sin(t * 10.5);
-        danceTilt = beat * 11.5;
-        danceBob = Math.abs(beat) * 12;
-        petX = clamp(petX + Math.cos(t * 3.2) * (58 / stageW) * dt, 0.16, 0.84);
-        petFacing = Math.sin(t * 2.1) >= 0 ? 1 : -1;
-        if (danceNoteAccum >= 0.34) {
+        const beat = Math.sin(t * 5.2);
+        danceTilt = beat * 7.5;
+        danceBob = Math.abs(beat) * 8.5;
+        petX = clamp(petX + Math.cos(t * 2.1) * (38 / stageW) * dt, 0.18, 0.82);
+        petFacing = Math.sin(t * 1.1) >= 0 ? 1 : -1;
+        if (danceNoteAccum >= 0.48) {
           danceNoteAccum = 0;
           const px = petX * stageW, py = stageH - fl - petY - 125 * getUserScale();
           spawnFx(pick(["♪", "♫", "✦", "♡", "🌟"]), px + (Math.random() * 90 - 45), py);
@@ -3855,7 +3855,7 @@ container holding the app. Specify either width or maxWidth, and either height o
       { id: "chill_float", name: "☁️ 治愈漂浮轻晃", pose: "music_chill", tier: "calm", fx: ["♬", "✨", "✧"] }
     ];
     const MUSIC_POSE_SET = new Set(["music", "music_sing", "music_glow", "music_chill"]);
-    let musicDance = { routine: MUSIC_DANCE_ROUTINES[0], elapsed: 0, dur: 5.8, hopCd: 0, stepDir: 1, spinFlipped: false };
+    let musicDance = { routine: MUSIC_DANCE_ROUTINES[0], elapsed: 0, dur: 6.2, phase: 0, smoothBpm: 108, hopCd: 0, stepDir: 1 };
 
     function pickNextMusicDance(currentId, energy, isAmbient) {
       const calmIds = new Set(["chill_float", "sway_groove", "head_nod", "chorus_sing"]);
@@ -3869,12 +3869,12 @@ container holding the app. Specify either width or maxWidth, and either height o
 
     function switchMusicDance(nextRoutine, announce = false) {
       musicDance = {
+        ...musicDance,
         routine: nextRoutine || pickNextMusicDance(musicDance.routine.id, 0.35, false),
         elapsed: 0,
-        dur: 4.8 + Math.random() * 2.8,
+        dur: 5.5 + Math.random() * 3.0,
         hopCd: 0,
-        stepDir: Math.random() > 0.5 ? 1 : -1,
-        spinFlipped: false
+        stepDir: Math.random() > 0.5 ? 1 : -1
       };
       const badge = document.getElementById("musicDanceBadge");
       if (badge) badge.textContent = `💃 当前舞步：${musicDance.routine.name}`;
@@ -3891,19 +3891,22 @@ container holding the app. Specify either width or maxWidth, and either height o
     function stepV6Motion(dt, t) {
       let bob = 0, tilt = 0, sx = 0, sy = 0;
       const pr = state.preferences || { musicSync: true, beatSensitivity: "normal", autoIdleActions: true };
-      const sensMul = pr.beatSensitivity === "party" ? 1.55 : (pr.beatSensitivity === "soft" ? 0.62 : 1.0);
+      const sensMul = pr.beatSensitivity === "party" ? 1.25 : (pr.beatSensitivity === "soft" ? 0.65 : 1.0);
 
-      // Update local FFT spectrum & 8-routine live music choreography
+      // Update local FFT spectrum & silky-smooth 8-routine live music choreography (monotonic phase!)
       const mActive = isAnyMusicPlaying();
       const beatVal = getEffectiveBeatPulse(t);
       const isAmb = ambientEngine.preset !== "off" || (dshHostMusicState?.ambientPreset && dshHostMusicState.ambientPreset !== "off");
-      if (mActive && pr.musicSync !== false && !isSleeping && !isDragging && !starGame.active) {
-        const bpm = clamp(liveContext.beatBpmEst || 112, 72, 178);
-        const bps = bpm / 60;
-        const beatPhase = t * bps * Math.PI * 2;
-        const synthWave = Math.pow(0.5 + 0.5 * Math.sin(beatPhase), 2);
-        const rawEnergy = clamp(Math.max(beatVal, Number(liveContext.audioPeak || 0) * 1.15, synthWave * 0.45), 0, 1);
-        const energy = clamp(rawEnergy * sensMul, 0, 1.5);
+      if (mActive && pr.musicSync !== false && !isSleeping && !isDragging && !starGame.active && danceTimer <= 0) {
+        const tgtBpm = clamp(liveContext.beatBpmEst || 108, 72, 156);
+        musicDance.smoothBpm += (tgtBpm - musicDance.smoothBpm) * Math.min(1, dt * 1.6);
+        const bps = musicDance.smoothBpm / 60;
+        musicDance.phase += dt * bps * Math.PI * 2;
+        if (musicDance.phase > 1e6) musicDance.phase %= (Math.PI * 8);
+        const bph = musicDance.phase;
+        const synthWave = Math.pow(0.5 + 0.5 * Math.sin(bph), 2);
+        const rawEnergy = clamp(Math.max(beatVal, Number(liveContext.audioPeak || 0) * 1.1, synthWave * 0.38), 0, 1);
+        const energy = clamp(rawEnergy * sensMul, 0, 1.25);
 
         musicDance.elapsed += dt;
         if (musicDance.hopCd > 0) musicDance.hopCd -= dt;
@@ -3915,75 +3918,71 @@ container holding the app. Specify either width or maxWidth, and either height o
         const el = musicDance.elapsed;
 
         if (r.id === "head_nod") {
-          const nod = Math.pow(Math.abs(Math.sin(beatPhase * 0.5)), 1.6);
-          bob = Math.max(bob, nod * 10 * sensMul);
-          tilt += Math.sin(beatPhase * 0.5) * 6.5 * sensMul;
-          sx += (0.45 - nod) * 0.095;
-          sy += (nod - 0.45) * 0.115;
+          const nod = Math.pow(Math.abs(Math.sin(bph * 0.5)), 1.4);
+          bob = Math.max(bob, nod * 7.5 * sensMul);
+          tilt += Math.sin(bph * 0.25) * 5.2 * sensMul;
+          sx += (0.45 - nod) * 0.065;
+          sy += (nod - 0.45) * 0.075;
         } else if (r.id === "sway_groove") {
-          const sw = Math.sin(beatPhase * 0.25);
-          tilt += sw * 13.5 * sensMul;
-          bob = Math.max(bob, Math.abs(Math.cos(beatPhase * 0.5)) * 7.5 * sensMul);
-          sx -= Math.abs(sw) * 0.04;
-          sy += Math.abs(sw) * 0.05;
+          const sw = Math.sin(bph * 0.25);
+          tilt += sw * 8.5 * sensMul;
+          bob = Math.max(bob, (0.5 + 0.5 * Math.cos(bph * 0.5)) * 5.5 * sensMul);
+          sx -= Math.abs(sw) * 0.03;
+          sy += Math.abs(sw) * 0.035;
         } else if (r.id === "side_step") {
-          const stepOsc = Math.sin(beatPhase * 0.25);
-          const stepHop = Math.abs(Math.sin(beatPhase * 0.5));
+          const stepVel = Math.cos(bph * 0.25) * musicDance.stepDir;
+          const stepHop = Math.abs(Math.sin(bph * 0.5));
           if (state.displayMode !== "corner" && !yarn.active && !wand.active) {
-            petX = clamp(petX + Math.cos(beatPhase * 0.25) * (68 / stageW) * dt * musicDance.stepDir, 0.18, 0.82);
+            petX = clamp(petX + stepVel * (42 / stageW) * dt, 0.20, 0.80);
           }
-          petFacing = (stepOsc * musicDance.stepDir) >= 0 ? 1 : -1;
-          bob = Math.max(bob, stepHop * 12 * sensMul);
-          tilt += Math.sin(beatPhase * 0.5) * 8.5 * sensMul;
-          sx += (0.4 - stepHop) * 0.07;
-          sy += (stepHop - 0.4) * 0.09;
+          if (Math.abs(stepVel) > 0.25) petFacing = stepVel > 0 ? 1 : -1;
+          bob = Math.max(bob, stepHop * 7.5 * sensMul);
+          tilt += Math.sin(bph * 0.25) * 5.8 * sensMul;
+          sx += (0.4 - stepHop) * 0.045;
+          sy += (stepHop - 0.4) * 0.055;
         } else if (r.id === "hop_bounce") {
-          const pulse = Math.abs(Math.sin(beatPhase * 0.5));
-          bob = Math.max(bob, pulse * 15 * sensMul);
-          tilt += Math.sin(beatPhase * 0.5) * 9.5 * sensMul;
-          sx += (0.35 - pulse) * 0.11;
-          sy += (pulse - 0.35) * 0.13;
-          if (petY === 0 && musicDance.hopCd <= 0 && (beatVal > 0.48 || pulse > 0.92)) {
-            petVy = 155 + Math.min(60, energy * 45);
-            musicDance.hopCd = Math.max(0.45, 1.0 / bps);
+          tilt += Math.sin(bph * 0.25) * 6.0 * sensMul;
+          if (petY === 0 && musicDance.hopCd <= 0 && (beatVal > 0.52 || Math.sin(bph * 0.5) > 0.94)) {
+            petVy = 135 + Math.min(35, energy * 25);
+            musicDance.hopCd = Math.max(0.85, 2.0 / bps);
           }
         } else if (r.id === "glow_cheer") {
-          const cheerWave = Math.sin(beatPhase);
-          const pump = Math.abs(Math.sin(beatPhase * 0.5));
-          tilt += cheerWave * 12.5 * sensMul;
-          bob = Math.max(bob, pump * 14 * sensMul);
-          sx -= pump * 0.06;
-          sy += pump * 0.09;
-          petFacing = Math.sin(beatPhase * 0.18) >= 0 ? 1 : -1;
+          const cheerWave = Math.sin(bph * 0.5);
+          const pump = Math.abs(cheerWave);
+          tilt += cheerWave * 7.8 * sensMul;
+          bob = Math.max(bob, pump * 8.5 * sensMul);
+          sx -= pump * 0.04;
+          sy += pump * 0.055;
+          petFacing = (Math.floor(el / 2.2) % 2 === 0) ? 1 : -1;
         } else if (r.id === "idol_spin") {
-          const prog = (el % 2.4) / 2.4;
+          const prog = (el % 3.2) / 3.2;
           petFacing = prog < 0.5 ? 1 : -1;
-          tilt += Math.sin(prog * Math.PI * 2) * 14 * sensMul;
-          bob = Math.max(bob, Math.sin(prog * Math.PI) * 16 * sensMul);
-          sx -= Math.sin(prog * Math.PI) * 0.08;
-          sy += Math.sin(prog * Math.PI) * 0.11;
+          tilt += Math.sin(prog * Math.PI * 2) * 8.0 * sensMul;
+          bob = Math.max(bob, Math.sin(prog * Math.PI) * 9.5 * sensMul);
+          sx -= Math.sin(prog * Math.PI) * 0.05;
+          sy += Math.sin(prog * Math.PI) * 0.065;
         } else if (r.id === "chorus_sing") {
-          const sway = Math.sin(beatPhase * 0.35);
-          const passion = Math.pow(0.5 + 0.5 * Math.sin(beatPhase * 0.5), 2);
-          tilt += sway * 10.5 * sensMul;
-          bob = Math.max(bob, passion * 11 * sensMul);
-          sy += passion * 0.09;
-          sx -= passion * 0.06;
+          const sway = Math.sin(bph * 0.25);
+          const passion = Math.pow(0.5 + 0.5 * Math.sin(bph * 0.5), 2);
+          tilt += sway * 7.2 * sensMul;
+          bob = Math.max(bob, passion * 7.5 * sensMul);
+          sy += passion * 0.06;
+          sx -= passion * 0.04;
         } else {
           // chill_float
-          const lev = 0.5 + 0.5 * Math.sin(t * 2.1);
-          bob = Math.max(bob, 6 + lev * 11);
-          tilt += Math.sin(t * 1.45) * 6.5;
-          sx -= lev * 0.03;
-          sy += lev * 0.04;
+          const lev = 0.5 + 0.5 * Math.sin(bph * 0.2);
+          bob = Math.max(bob, 4 + lev * 8);
+          tilt += Math.sin(bph * 0.15) * 4.8;
+          sx -= lev * 0.022;
+          sy += lev * 0.028;
         }
 
         if (poseTimer <= 0 && !activeJob && !yarn.active && !wand.active && currentPose !== r.pose) {
           setPose(r.pose, 0);
         }
         musicNoteAccum += dt;
-        const notePeriod = r.tier === "hype" ? 0.52 : (r.tier === "calm" ? 1.15 : 0.78);
-        if (musicNoteAccum >= (pr.beatSensitivity === "party" ? notePeriod * 0.72 : notePeriod) && (energy > 0.22 || isAmb)) {
+        const notePeriod = r.tier === "hype" ? 0.65 : (r.tier === "calm" ? 1.2 : 0.9);
+        if (musicNoteAccum >= (pr.beatSensitivity === "party" ? notePeriod * 0.78 : notePeriod) && (energy > 0.22 || isAmb)) {
           musicNoteAccum = 0;
           const px = petX * stageW, py = stageH - getFloorOffset() - petY - 125 * getUserScale();
           spawnFx(pick(r.fx || ["♪", "♫", "✨"]), px + (Math.random() * 96 - 48), py);

@@ -14,6 +14,7 @@ Capabilities (stock Python 3.12 + Windows built-in DLLs only):
 import ctypes
 import ctypes.wintypes as wt
 import json
+import math
 import os
 import random
 import re
@@ -85,6 +86,19 @@ def pick_next_music_dance(current_id: str = "", energy: float = 0.3, is_ambient:
     if not filtered:
         filtered = [r for r in MUSIC_DANCE_ROUTINES if r["id"] != current_id]
     return random.choice(filtered) if filtered else MUSIC_DANCE_ROUTINES[0]
+
+
+def advance_music_phase(phase: float, smooth_bpm: float, target_bpm: float, dt: float):
+    """Monotonically integrate beat phase with low-pass BPM smoothing so BPM changes NEVER cause phase-jump shaking."""
+    dt_c = max(0.0, min(0.05, float(dt or 0.0)))
+    tgt = max(72.0, min(168.0, float(target_bpm or 108.0)))
+    cur = max(72.0, min(168.0, float(smooth_bpm or tgt)))
+    alpha = min(1.0, dt_c * 1.6)
+    next_bpm = cur + (tgt - cur) * alpha
+    next_phase = float(phase or 0.0) + dt_c * (next_bpm / 60.0) * math.pi * 2.0
+    if next_phase > 1e6:
+        next_phase %= (math.pi * 8.0)
+    return next_phase, next_bpm
 
 CODING_PROCS = {
     "antigravity.exe", "dsh.exe", "deepseek-harness.exe", "code.exe", "code - insiders.exe",

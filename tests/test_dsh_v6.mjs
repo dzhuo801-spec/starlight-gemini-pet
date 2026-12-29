@@ -178,8 +178,12 @@ test("dsh/client.js parses cleanly and declares ASSET_VER >= 600, 8 music dances
   const m = src.match(/ASSET_VER\s*=\s*"(\d+)"/);
   assert.ok(m && Number(m[1]) >= 600, "ASSET_VER should be >= 600");
   assert.ok(src.includes("MUSIC_DANCE_ROUTINES") && src.includes("music_glow"), "Missing 8-routine music dance engine");
+  assert.ok(!/\bt\s*\*\s*bps\s*\*\s*Math\.PI/.test(src), "dsh/client.js must accumulate music phase with dt, never t * bps!");
   assert.ok(src.includes("sgp:music-cmd"), "Missing sgp:music-cmd listener");
   assert.ok(src.includes("sgp:music-state"), "Missing sgp:music-state broadcaster");
+
+  const htmlSrc = fs.readFileSync(path.resolve("e:/gemini ai/协作/starlight-gemini-pet-plugin/app/pet-mcp-app.html"), "utf8");
+  assert.ok(!/\bt\s*\*\s*bps\s*\*\s*Math\.PI/.test(htmlSrc), "pet-mcp-app.html must accumulate music phase with dt, never t * bps!");
 });
 
 test.after(() => {

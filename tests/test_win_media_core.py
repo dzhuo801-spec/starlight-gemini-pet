@@ -126,6 +126,28 @@ class TestWinMediaCore(unittest.TestCase):
             nxt = wmc.pick_next_music_dance("glow_cheer", energy=0.78, is_ambient=False)
             self.assertIn(nxt["id"], hype_ids)
 
+    def test_music_dance_phase_continuity_and_no_jitter_regression(self):
+        # Verify monotonic smooth phase accumulator never teleports when BPM changes abruptly
+        self.assertTrue(hasattr(wmc, "advance_music_phase"), "Missing monotonic advance_music_phase helper")
+        phase, smooth_bpm = 0.0, 108.0
+        phase1, smooth_bpm1 = wmc.advance_music_phase(phase, smooth_bpm, target_bpm=108.0, dt=0.016)
+        # Abrupt BPM jump from 108 -> 156 must NOT jump phase by more than 0.35 rad in one 16ms frame!
+        phase2, smooth_bpm2 = wmc.advance_music_phase(phase1, smooth_bpm1, target_bpm=156.0, dt=0.016)
+        self.assertLess(abs(phase2 - phase1), 0.35)
+        self.assertGreater(phase2, phase1)
+        self.assertLess(smooth_bpm2, 120.0)
+
+        # Static hygiene checks on floating-pet.pyw against known shaking bugs
+        fp_path = os.path.join(os.path.dirname(__file__), "..", "bin", "floating-pet.pyw")
+        with open(fp_path, "r", encoding="utf-8") as f:
+            fp_src = f.read()
+        self.assertNotIn("now * bps * math.pi", fp_src, "Must accumulate phase with dt, never multiply epoch now * bps!")
+        self.assertNotIn("want_pose in self.sprites", fp_src, "GDI+ mode has empty self.sprites; check ALL_POSES instead!")
+        self.assertIn("self.music_step_offset", fp_src)
+        # reposition_for_anchor must respect music_step_offset or never fight side_step
+        self.assertNotIn("self.win_x = max(vx, min(vx + vw - self.win_width(), int(round(self.base_x + self.music_step_offset))))", fp_src,
+                         "Side-step must not fight Win32 window position; animate smoothly inside canvas/transform instead!")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -39,7 +39,7 @@
       const SIZE_KEY = "dsh-starlight-gemini-pet:size";
       const HIDDEN_KEY = "dsh-starlight-gemini-pet:hidden";
       const HANDLED_TS_KEY = "dsh-starlight-gemini-pet:lastPanelAt";
-      const ASSET_VER = "601";
+      const ASSET_VER = "602";
       const MUSIC_DANCE_ROUTINES = [
         { id: "head_nod", name: "🎧 踩点轻点头", pose: "music", tier: "groove", fx: ["♪", "♫"] },
         { id: "sway_groove", name: "🎶 微醺左右摇摆", pose: "music_chill", tier: "calm", fx: ["♫", "✨"] },
@@ -471,7 +471,7 @@
         const [musicHud, setMusicHud] = useState({ playing: false, trackName: "", ambientPreset: "off", source: "" });
         const [dancePose, setDancePose] = useState("music");
         const [danceName, setDanceName] = useState(MUSIC_DANCE_ROUTINES[0].name);
-        const musicDanceRef = useRef({ routine: MUSIC_DANCE_ROUTINES[0], elapsed: 0, dur: 5.6, hopCd: 0, stepDir: 1 });
+        const musicDanceRef = useRef({ routine: MUSIC_DANCE_ROUTINES[0], elapsed: 0, dur: 6.0, phase: 0, smoothBpm: 108, hopCd: 0, stepDir: 1, swayX: 0 });
         const liveCtxRef = useRef({ musicPlaying: false, audioPeak: 0, beatPulse: 0, beatBpmEst: 108, trackTitle: "", sceneCategory: "other", afkSec: 0 });
         const hostAudioRef = useRef({
           audio: null, ac: null, analyser: null, data: null, srcNode: null,
@@ -883,13 +883,13 @@
                   tgtRot += Math.sin(el * 11) * 6;
                 }
               } else if (ph.animMode === "sing") {
-                const bt = Math.sin(el * 10);
-                tgtRot += bt * 11;
-                extraBob = Math.max(extraBob, Math.abs(bt) * 12);
-                tgtSx -= Math.abs(bt) * 0.05;
-                tgtSy += Math.abs(bt) * 0.06;
-                ph.facing = Math.sin(el * 2.2) >= 0 ? 1 : -1;
-                if (ph.animFxAccum >= 0.42) {
+                const bt = Math.sin(el * 5.2);
+                tgtRot += bt * 7.2;
+                extraBob = Math.max(extraBob, Math.abs(bt) * 8.0);
+                tgtSx -= Math.abs(bt) * 0.04;
+                tgtSy += Math.abs(bt) * 0.045;
+                ph.facing = (Math.floor(el * 0.65) % 2 === 1) ? -1 : 1;
+                if (ph.animFxAccum >= 0.55) {
                   ph.animFxAccum = 0;
                   emitFx(["♪", "♫", "✦", "♡", "🌟"], 2);
                 }
@@ -1001,29 +1001,32 @@
                 tgtRot += Math.sin(el * 9.0) * 5.5;
               }
             } else {
-              // v6.0 Real-Time 8-Routine Music Dance Choreography (Local Persistent Audio OR Windows CoreAudio) + 12 Autonomous Idle Routines
+              // v6.0 Silky-Smooth 8-Routine Music Dance Choreography (monotonic phase, zero BPM-jump jitter!)
               const ha = hostAudioRef.current;
               const lc = liveCtxRef.current || {};
               const localMusicOn = Boolean((ha.audio && !ha.audio.paused && !ha.audio.ended) || ha.ambientPreset !== "off");
               const extMusicOn = Boolean(lc.musicPlaying);
               const busy = activityRef.current === "thinking" || activityRef.current === "tool";
+              const md = musicDanceRef.current;
               if ((localMusicOn || extMusicOn) && !busy && !ph.animMode) {
-                const bpm = Math.max(72, Math.min(178, Number(lc.beatBpmEst || 112)));
-                const bps = bpm / 60;
-                const beatPhase = t * bps * Math.PI * 2;
-                const wave = Math.pow(0.5 + 0.5 * Math.sin(beatPhase), 2);
+                const tgtBpm = Math.max(72, Math.min(156, Number(lc.beatBpmEst || 108)));
+                md.smoothBpm += (tgtBpm - md.smoothBpm) * Math.min(1, dt * 1.6);
+                const bps = md.smoothBpm / 60;
+                md.phase += dt * bps * Math.PI * 2;
+                if (md.phase > 1e6) md.phase %= (Math.PI * 8);
+                const bph = md.phase;
+                const wave = Math.pow(0.5 + 0.5 * Math.sin(bph), 2);
                 const pulse = localMusicOn
-                  ? Math.max(ha.lastBeatPulse || 0, wave * 0.42)
-                  : Math.max(Number(lc.beatPulse || 0), Number(lc.audioPeak || 0) * 1.15, wave * 0.38);
+                  ? Math.max(ha.lastBeatPulse || 0, wave * 0.38)
+                  : Math.max(Number(lc.beatPulse || 0), Number(lc.audioPeak || 0) * 1.1, wave * 0.35);
                 const isAmb = localMusicOn && ha.ambientPreset !== "off";
-                const md = musicDanceRef.current;
                 md.elapsed += dt;
                 if (md.hopCd > 0) md.hopCd -= dt;
                 if (md.elapsed >= md.dur) {
                   const nxt = pickNextMusicDance(md.routine.id, isAmb ? 0.1 : pulse, isAmb);
                   md.routine = nxt;
                   md.elapsed = 0;
-                  md.dur = 4.8 + Math.random() * 2.8;
+                  md.dur = 5.5 + Math.random() * 3.0;
                   md.stepDir = Math.random() > 0.5 ? 1 : -1;
                   ph.facing = 1;
                   setDancePose(nxt.pose);
@@ -1031,72 +1034,73 @@
                 }
                 const r = md.routine;
                 const el = md.elapsed;
+                let tgtSwayX = 0;
                 if (r.id === "head_nod") {
-                  const nod = Math.pow(Math.abs(Math.sin(beatPhase * 0.5)), 1.6);
-                  extraBob = Math.max(extraBob, nod * 10.5);
-                  tgtRot += Math.sin(beatPhase * 0.5) * 6.8;
-                  tgtSx += (0.45 - nod) * 0.095;
-                  tgtSy += (nod - 0.45) * 0.115;
+                  const nod = Math.pow(Math.abs(Math.sin(bph * 0.5)), 1.4);
+                  extraBob = Math.max(extraBob, nod * 7.5);
+                  tgtRot += Math.sin(bph * 0.25) * 5.2;
+                  tgtSx += (0.45 - nod) * 0.065;
+                  tgtSy += (nod - 0.45) * 0.075;
                 } else if (r.id === "sway_groove") {
-                  const sw = Math.sin(beatPhase * 0.25);
-                  tgtRot += sw * 13.0;
-                  extraBob = Math.max(extraBob, Math.abs(Math.cos(beatPhase * 0.5)) * 7.5);
-                  tgtSx -= Math.abs(sw) * 0.04;
-                  tgtSy += Math.abs(sw) * 0.05;
+                  const sw = Math.sin(bph * 0.25);
+                  tgtRot += sw * 8.5;
+                  extraBob = Math.max(extraBob, (0.5 + 0.5 * Math.cos(bph * 0.5)) * 5.5);
+                  tgtSx -= Math.abs(sw) * 0.03;
+                  tgtSy += Math.abs(sw) * 0.035;
                 } else if (r.id === "side_step") {
-                  const stepOsc = Math.sin(beatPhase * 0.25);
-                  const stepHop = Math.abs(Math.sin(beatPhase * 0.5));
-                  ph.facing = (stepOsc * md.stepDir) >= 0 ? 1 : -1;
-                  extraBob = Math.max(extraBob, stepHop * 12);
-                  tgtRot += Math.sin(beatPhase * 0.5) * 8.5;
-                  tgtSx += (0.4 - stepHop) * 0.07;
-                  tgtSy += (stepHop - 0.4) * 0.09;
+                  const stepOsc = Math.sin(bph * 0.25);
+                  const stepVel = Math.cos(bph * 0.25) * md.stepDir;
+                  const stepHop = Math.abs(Math.sin(bph * 0.5));
+                  if (Math.abs(stepVel) > 0.25) ph.facing = stepVel > 0 ? 1 : -1;
+                  extraBob = Math.max(extraBob, stepHop * 7.5);
+                  tgtRot += Math.sin(bph * 0.25) * 5.8;
+                  tgtSx += (0.4 - stepHop) * 0.045;
+                  tgtSy += (stepHop - 0.4) * 0.055;
+                  tgtSwayX = stepOsc * 14 * md.stepDir;
                 } else if (r.id === "hop_bounce") {
-                  const bp = Math.abs(Math.sin(beatPhase * 0.5));
-                  extraBob = Math.max(extraBob, bp * 14.5);
-                  tgtRot += Math.sin(beatPhase * 0.5) * 9.5;
-                  tgtSx += (0.35 - bp) * 0.11;
-                  tgtSy += (bp - 0.35) * 0.13;
-                  if (ph.jumpY <= 0 && md.hopCd <= 0 && (pulse > 0.52 || bp > 0.92)) {
-                    ph.jumpVy = 155;
-                    md.hopCd = Math.max(0.48, 1.0 / bps);
+                  tgtRot += Math.sin(bph * 0.25) * 6.0;
+                  if (ph.jumpY <= 0 && md.hopCd <= 0 && (pulse > 0.55 || Math.sin(bph * 0.5) > 0.94)) {
+                    ph.jumpVy = 138;
+                    md.hopCd = Math.max(0.85, 2.0 / bps);
                   }
                 } else if (r.id === "glow_cheer") {
-                  const cw = Math.sin(beatPhase);
-                  const pump = Math.abs(Math.sin(beatPhase * 0.5));
-                  tgtRot += cw * 12.5;
-                  extraBob = Math.max(extraBob, pump * 14);
-                  tgtSx -= pump * 0.06;
-                  tgtSy += pump * 0.09;
-                  ph.facing = Math.sin(beatPhase * 0.18) >= 0 ? 1 : -1;
+                  const cw = Math.sin(bph * 0.5);
+                  const pump = Math.abs(cw);
+                  tgtRot += cw * 7.8;
+                  extraBob = Math.max(extraBob, pump * 8.5);
+                  tgtSx -= pump * 0.04;
+                  tgtSy += pump * 0.055;
+                  ph.facing = (Math.floor(el / 2.2) % 2 === 0) ? 1 : -1;
                 } else if (r.id === "idol_spin") {
-                  const prog = (el % 2.4) / 2.4;
+                  const prog = (el % 3.2) / 3.2;
                   ph.facing = prog < 0.5 ? 1 : -1;
-                  tgtRot += Math.sin(prog * Math.PI * 2) * 14;
-                  extraBob = Math.max(extraBob, Math.sin(prog * Math.PI) * 15.5);
-                  tgtSx -= Math.sin(prog * Math.PI) * 0.08;
-                  tgtSy += Math.sin(prog * Math.PI) * 0.11;
+                  tgtRot += Math.sin(prog * Math.PI * 2) * 8.0;
+                  extraBob = Math.max(extraBob, Math.sin(prog * Math.PI) * 9.5);
+                  tgtSx -= Math.sin(prog * Math.PI) * 0.05;
+                  tgtSy += Math.sin(prog * Math.PI) * 0.065;
                 } else if (r.id === "chorus_sing") {
-                  const sway = Math.sin(beatPhase * 0.35);
-                  const passion = Math.pow(0.5 + 0.5 * Math.sin(beatPhase * 0.5), 2);
-                  tgtRot += sway * 10.5;
-                  extraBob = Math.max(extraBob, passion * 11);
-                  tgtSy += passion * 0.09;
-                  tgtSx -= passion * 0.06;
+                  const sway = Math.sin(bph * 0.25);
+                  const passion = Math.pow(0.5 + 0.5 * Math.sin(bph * 0.5), 2);
+                  tgtRot += sway * 7.2;
+                  extraBob = Math.max(extraBob, passion * 7.5);
+                  tgtSy += passion * 0.06;
+                  tgtSx -= passion * 0.04;
                 } else {
-                  const lev = 0.5 + 0.5 * Math.sin(t * 2.1);
-                  extraBob = Math.max(extraBob, 5.5 + lev * 10.5);
-                  tgtRot += Math.sin(t * 1.45) * 6.5;
-                  tgtSx -= lev * 0.03;
-                  tgtSy += lev * 0.04;
+                  const lev = 0.5 + 0.5 * Math.sin(bph * 0.2);
+                  extraBob = Math.max(extraBob, 4.0 + lev * 8.0);
+                  tgtRot += Math.sin(bph * 0.15) * 4.8;
+                  tgtSx -= lev * 0.022;
+                  tgtSy += lev * 0.028;
                 }
+                md.swayX += (tgtSwayX - md.swayX) * Math.min(1, dt * 8);
                 idleRef.current.noteAccum += dt;
-                const nPer = r.tier === "hype" ? 0.55 : (r.tier === "calm" ? 1.15 : 0.8);
+                const nPer = r.tier === "hype" ? 0.65 : (r.tier === "calm" ? 1.2 : 0.9);
                 if (idleRef.current.noteAccum >= nPer && (pulse > 0.25 || isAmb)) {
                   idleRef.current.noteAccum = 0;
                   emitFx(r.fx || ["♪", "♫", "♬", "✨"], 1);
                 }
               } else {
+                md.swayX *= Math.max(0, 1 - dt * 10);
                 const breath = Math.sin(t * (busy ? 5.2 : 2.7));
                 tgtSx -= breath * 0.015;
                 tgtSy += breath * 0.018;
@@ -1163,8 +1167,9 @@
 
             if (spriteWrapRef.current) {
               const liftY = -(ph.jumpY + ph.bob);
+              const shiftX = musicDanceRef.current?.swayX || 0;
               spriteWrapRef.current.style.transform =
-                `translate3d(0, ${liftY.toFixed(1)}px, 0) scaleX(${(vf * ph.sx).toFixed(4)}) scaleY(${ph.sy.toFixed(4)}) rotate(${ph.rot.toFixed(2)}deg)`;
+                `translate3d(${shiftX.toFixed(1)}px, ${liftY.toFixed(1)}px, 0) scaleX(${(vf * ph.sx).toFixed(4)}) scaleY(${ph.sy.toFixed(4)}) rotate(${ph.rot.toFixed(2)}deg)`;
             }
             rafId = requestAnimationFrame(step);
           };
