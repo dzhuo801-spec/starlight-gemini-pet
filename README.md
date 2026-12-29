@@ -2,17 +2,17 @@
 
 <img src="assets/logo.png" alt="Starlight Gemini Pet Logo" width="128" height="128" />
 
-# ✨ Starlight Gemini Pet v5.2
+# ✨ Starlight Gemini Pet v6.0
 
-**星芒异瞳狐耳 Gemini 娘 · Antigravity & DeepSeek Harness (DSH) 双平台原生 AI 电子宠物插件**
+**星芒异瞳狐耳 Gemini 娘 · Antigravity & DeepSeek Harness (DSH) 双平台原生全感官音乐 AI 电子宠物插件**
 
-[![Version](https://img.shields.io/badge/version-5.2.0-7c3aed?style=flat-square)](CHANGELOG.md)
+[![Version](https://img.shields.io/badge/version-6.0.0-7c3aed?style=flat-square)](CHANGELOG.md)
 [![Antigravity](https://img.shields.io/badge/Antigravity-MCP%20App%20(SEP--1865)-2563eb?style=flat-square)](#安装方式)
 [![DeepSeek Harness](https://img.shields.io/badge/DeepSeek%20Harness-Native%20DSH%20Plugin-0ea5e9?style=flat-square)](#方式三在-deepseek-harness-dsh-中原生安装使用)
 [![Zero Deps](https://img.shields.io/badge/Node.js-Zero%20Dependencies-16a34a?style=flat-square)](#技术架构与目录结构)
 [![License: MIT](https://img.shields.io/badge/License-MIT-f59e0b?style=flat-square)](LICENSE)
 
-*内置多环境变量 API 聊天室 · 全模型实时拉取 · 反重力额度与 API Token 费用观测台 · 真实体力/情绪/主动搭话生小气 · 三位置自由切换 · 跨工作区全局存档永不掉级*
+*接入电脑系统音乐实时节拍律动（CoreAudio + SMTC + 本地点唱机 + 放松氛围音 + 头顶矢量切歌胶囊） · 15 套双画风动作 × 8 套丝滑听歌舞步 × 12 套换装 · 启动自动恢复上次状态 · Lv.30 / 音游 / 扭蛋 / 成就 · 多环境变量 API 聊天与反重力额度观测台 · v5→v6 跨工作区零掉档无缝升级*
 
 <br />
 
@@ -26,14 +26,16 @@
 
 | 模块 | 能力说明 |
 | :--- | :--- |
-| **🎨 双画风超清重制 & 真抗锯齿** | 支持 **768×768 零白边 2K 高清原版** 与 **128×128 → 768×768（6× 整数预放大）无闪烁高清像素体素风** 一键秒切；Windows 悬浮桌宠采用原生 **Win32 GDI+ 32-bit `UpdateLayeredWindow`** 真抗锯齿透明渲染，支持 4K/HiDPI 放大至 `420px` 依然锐利零锯齿。 |
-| **🎬 60fps 丝滑巡游 & 弹簧物理互动** | 全端升级二阶弹簧物理动画与柔和治愈的 **60fps 自主巡游模式**（漫步、轻跳、好奇张望、开心小跳、平滑转身），新增游乐场玩法（接星糖大作战、剪刀石头布、星光变魔术、唱歌打 call、每日委托、摸狐耳/rua 尾巴/戳脸颊专属反馈）。 |
+| **🎵 电脑音乐实时律动 & 头顶直接切歌** | 原生接入 Windows **CoreAudio WASAPI** 实时系统音频电平与 **SMTC** 正在播放曲目感知，支持网易云 / QQ 音乐 / Spotify / 网页音乐自动踩点跳舞（**8 套能量感知丝滑舞步**，单调相位零发抖）；悬停桌面悬浮宠即可在头顶矢量控制胶囊中直接切歌、选曲、开关 3 种放松氛围音（星光八音盒 / 窗边微雨 / 温暖篝火）或添加本地音乐文件夹；DSH 端关窗不断播。 |
+| **🎨 15 套双画风超清立绘 & 12 套换装** | 支持 **768×768 零白边 2K 高清原版** 与 **128×128 → 768×768（6× 整数预放大）无闪烁高清像素体素风** 一键秒切，含 4 套专属听歌舞姿与 12 套同步换装（新增星夜女仆发带 / 星空贝雷帽 / 樱雪星花环 / 星羽小翼）；Windows 悬浮桌宠采用原生 **Win32 GDI+ 32-bit `UpdateLayeredWindow`** 真抗锯齿渲染。 |
+| **🌐 全感官本地状态感知 & 自主待机** | 12 种自主待机微动作 + 实时联动 AI 协作状态（思考/敲代码/待审批/完成/报错）、电脑音乐、纯内存本地场景分类（写代码/看视频/打游戏/阅读，窗口标题绝不落盘上传）、AFK 打盹与护眼催睡；新增 **启动自动恢复**（`hooks.json` + MCP `initialize`）与 **右键菜单顶层防遮挡**。 |
+| **🎮 Lv.30 成长、音游、扭蛋与成就** | 等级上限扩容至 **Lv.30**（30 个专属称号），游乐场新增 **🎵 星光节拍拍（D/F/J/K）**、**✨ 记忆星图**、接星糖、剪刀石头布、变魔术、唱歌打 call，并加入 **🎰 扭蛋机 & 16 件纪念物图鉴**、**🏆 18 项可领奖成就**、**🎁 7 日连签** 与随机舞台奇遇。 |
 | **💬 多 API 聊天室 & 环境变量秒切** | 自动扫描本机已配置的环境变量（如 `DEEPSEEK_API_KEY`、`GEMINI_API_KEY`、`OPENAI_API_KEY` 等 13+ 常见 Key 及自定义 `*_API_KEY`），无需手动粘贴即可开聊；聊天顶栏支持**一键秒切不同 API 渠道**并自动记忆各自模型与 Base URL，**环境变量明文绝不落盘、绝不暴露给前端或主对话模型**。 |
 | **🔎 全模型实时拉取（11 家预设）** | 内置 DeepSeek、Gemini 官方、OpenAI / 中转站、硅基流动、Kimi (Moonshot)、通义千问 (DashScope)、智谱 GLM、OpenRouter、Groq、xAI Grok、本地 Ollama 共 **11 家预设**；点击 `🔄 拉取接口全部模型` 可直接向 `/models`（或 Gemini `/v1beta/models`、Ollama `/api/tags`）拉取账号下全部可用模型并支持关键词搜索筛选。 |
 | **📊 观测台（反重力额度 + API 计价）** | 点击顶栏 **📊** 即可查看：1）**Antigravity 套餐与剩余额度**（Prompt / Flow 积分、Gemini 与 Claude/GPT 模型组 5h/周剩余比例与精确重置倒计时）；2）**本对话与累计 API Token 用量及美元/人民币（`$ / ¥`）费用估算**（自动读取真实 `usage` 含缓存命中折扣与推理 Token，支持按模型分项账单与一键清零）。 |
 | **🎀 真实养成逻辑 & 主动搭话生小气** | 精力或饱食度 `< 15%` 不能硬玩玩具，`< 20%` 不能空腹/零精力打工；饥饿、疲惫、打工、狂戳脸或长时间不互动都会真实降低心情；悬浮小窗与内嵌卡片每隔数十秒会**主动冒气泡找你说话**，超过 38 秒不回应会进入 **`💢 生小气中`** 状态，摸头、投喂或聊一句立刻哄好 ♡。 |
 | **📍 三位置自由切换（可同时共存）** | 支持 **① 对话内直接内嵌（默认）**、**② Antigravity 窗口右下角透明悬浮挂件**、**③ 聊天输入框正上方悬浮挂件**，以及右侧辅助面板 / 左侧全局栏；原生独立窗口支持中文输入法正常打字与快捷 AI 对话。 |
-| **💾 跨工作区全局存档永不掉级** | 所有等级、经验、星币、背包美食、8 套换装、玩具、聊天历史与 API 用量统一原子写入 `~/.gemini/config/starlight-gemini-pet-data/`，附带客户端水合保护与服务端防回退合并，切换任意项目/工作区都不会重置。 |
+| **💾 跨工作区全局存档永不掉级** | 所有等级、经验、星币、背包美食、12 套换装、扭蛋图鉴、成就、歌单偏好、聊天历史与 API 用量统一原子写入 `~/.gemini/config/starlight-gemini-pet-data/`，支持 `schemaVersion 3 → 4` 无损自动迁移，切换任意项目/工作区或从 v5.x 升级到 v6.0 绝不掉级。 |
 
 ---
 
@@ -78,7 +80,7 @@ git clone https://github.com/dzhuo801-spec/starlight-gemini-pet.git ~/.gemini/co
   并在 `profiles/desktop/package.json` 的 `dsh.profile.bundles` 中加入 `"dsh-starlight-gemini-pet"`，重启 DeepSeek Harness Desktop 即可生效。
 - **DSH 内原生能力**：
   - 界面内常驻可拖拽 **Gemini 娘悬浮挂件**（同步 8 套换装、实时响应 DSH 思考 / 跑工具 / 等审批 / 完成 / 报错事件，可与 `whale-on-desk` 和平共存）；
-  - **单击摸头**（`+3🪙` 并同步存档），**双击 / 右键 / 顶栏 `🦊 Gemini娘` 按钮 / 输入 `/gemini-pet`** 直接在 DSH 内打开完整的 v5.2 互动卡片（商店、换装、打工、多环境变量 API 聊天室与观测台），悬浮快捷栏一键猜拳/魔术/唱歌/巡游/切画风；
+  - **单击摸头**（`+3🪙` 并同步存档），**双击 / 右键 / 顶栏 `🦊 Gemini娘` 按钮 / 输入 `/gemini-pet`** 直接在 DSH 内打开完整的 v6.0 互动卡片（音乐点唱机、动作轮盘、扭蛋图鉴、成就、商店、换装、多环境变量 API 聊天室与观测台），悬浮快捷栏一键 `🎀面板 / 🎭动作 / 🎵音乐 / 🚶巡游 / 👾体素`；
   - 内置 DSH 斜杠命令 `/gemini-pet [open|chat|float|status]` 与 Agent 工具 `gemini_pet_say`、`gemini_pet_open`。
 
 > **运行环境要求：**
@@ -126,7 +128,7 @@ git clone https://github.com/dzhuo801-spec/starlight-gemini-pet.git ~/.gemini/co
 
 - **赚钱系统**：摸头 `+3🪙`、戳脸 `+2🪙`、玩具连击 `+2~3🪙`、每日津贴 `+80🪙`、今日星运 `+15~35🪙`、番茄钟陪写每分钟 `+10🪙`、3 档打工兼职（捉 Bug `20s/+35🪙`、偶像直播 `40s/+75🪙`、女仆咖啡厅 `60s/+125🪙`）。
 - **8 种美食**：香喷大米、星芒糖、小鱼干、草莓大福、星云奶茶、莓果千层、三文鱼寿司、银河星空圣代（+ 星能特调咖啡）。
-- **8 套换装**（对话卡片与悬浮桌宠实时同步）：经典星芒、莓果蝴蝶结、星河小皇冠、星空魔女帽、星云猫耳耳机、樱花狐面具、圣光星环、赛博护目镜。
+- **12 套换装**（对话卡片、Windows 悬浮宠与 DSH 挂件三端实时同步）：经典星芒、莓果蝴蝶结、星河小皇冠、星空魔女帽、星云猫耳耳机、樱花狐面具、圣光星环、赛博护目镜、星夜女仆发带、星空贝雷帽、樱雪星花环、星羽小翼。
 - **3 种互动玩具**：毛线球、逗猫棒、星光泡泡机（含物理弹跳、连击计数与体力/饱食度联动）。
 
 ---
@@ -135,7 +137,10 @@ git clone https://github.com/dzhuo801-spec/starlight-gemini-pet.git ~/.gemini/co
 
 ```text
 starlight-gemini-pet/
-├── plugin.json                    # Antigravity 原生插件清单 (v5.0.0)
+├── plugin.json                    # Antigravity 原生插件清单 (v6.0.0)
+├── hooks.json                     # Antigravity SessionStart 自动恢复上次悬浮宠钩子
+├── package.json                   # DeepSeek Harness (DSH) Cordis 插件清单 (v6.0.0)
+├── cordis.patch.yml               # DSH 挂载补丁配置
 ├── mcp_config.json                # 零依赖 Node MCP App 服务配置
 ├── README.md                      # 项目文档
 ├── CHANGELOG.md                   # 版本更新记录
@@ -144,12 +149,20 @@ starlight-gemini-pet/
 │   └── pet-mcp-app.html           # 单文件自包含 MCP App 交互界面 (SEP-1865)
 ├── bin/
 │   ├── pet-mcp-server.mjs         # MCP 协议服务端（工具/资源/防回退状态管理）
+│   ├── pet-state.mjs              # 双端共享原子存档、Lv.30/扭蛋/成就/签到引擎
+│   ├── music-service.mjs          # 本地歌单安全扫描、流媒体鉴权与控制队列
+│   ├── auto-restore-pet.mjs       # 启动自动恢复上次悬浮宠状态辅助器
 │   ├── llm-chat.mjs               # 多 API 引擎、全模型拉取、Token 计价与反重力额度观测
-│   └── floating-pet.pyw           # Windows 透明悬浮桌宠 + 原生独立 AI 快捷对话窗口
+│   ├── floating-pet.pyw           # Windows GDI+ 透明悬浮宠 + 头顶切歌胶囊 + 原生 AI 快捷窗
+│   ├── win_media_core.py          # CoreAudio WASAPI + SMTC + 8 套音乐舞步 + 锚点定位引擎
+│   └── win_sensor_daemon.pyw      # 轻量无头音乐与本地场景感知守护进程
+├── dsh/
+│   ├── index.mjs                  # DSH Cordis 后端服务与会话事件桥接
+│   └── client.js                  # DSH 前端常驻挂件、音乐宿主与对话内嵌卡片
 ├── assets/
 │   ├── logo.png                   # 插件图标
-│   ├── sprites/                   # 6 套 Q 版动作立绘（多尺寸预渲染透明 PNG）
-│   └── outfits/                   # 8 套换装头饰图层（多尺寸透明 PNG）
+│   ├── sprites/ & sprites_pixel/  # 15 套双画风动作立绘（768×768 透明 PNG）
+│   └── outfits/ & outfits_pixel/  # 12 套双画风换装图层（透明 PNG）
 ├── docs/
 │   └── preview.png                # 界面预览截图
 ├── skills/

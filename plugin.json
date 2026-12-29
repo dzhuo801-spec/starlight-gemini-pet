@@ -2,7 +2,7 @@
   "name": "starlight-gemini-pet",
   "displayName": "Starlight Gemini Pet",
   "version": "6.0.0",
-  "description": "星芒异瞳狐耳 Gemini 娘 AI 电子宠物 v6.0（Antigravity MCP App + DeepSeek Harness 双平台原生支持）：接入电脑音乐实时节拍律动（CoreAudio + SMTC + 星光点唱机 + 放松氛围音）；12 套双画风立绘 + 12 套换装 + 12 种自主待机 + 全感官本地状态感知；Lv.30 养成、节拍拍/记忆星图、扭蛋图鉴、18 项成就与零掉档无缝升级。",
+  "description": "星芒异瞳狐耳 Gemini 娘 AI 电子宠物 v6.0（Antigravity MCP App + DeepSeek Harness 双平台原生支持）：接入电脑音乐实时节拍律动（CoreAudio + SMTC + 星光点唱机 + 放松氛围音 + 头顶矢量切歌胶囊）；15 套双画风立绘 + 8 套音乐舞步 + 12 套换装 + 12 种自主待机 + 全感官本地状态感知；启动自动恢复上次状态、右键设置顶层防遮挡；Lv.30 养成、节拍拍/记忆星图、扭蛋图鉴、18 项成就与零掉档无缝升级。",
   "author": "dzhuo801-spec",
   "homepage": "https://github.com/dzhuo801-spec/starlight-gemini-pet#readme",
   "repository": "https://github.com/dzhuo801-spec/starlight-gemini-pet",

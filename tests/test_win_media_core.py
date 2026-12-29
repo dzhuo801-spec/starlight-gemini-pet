@@ -90,10 +90,11 @@ class TestWinMediaCore(unittest.TestCase):
         self.assertTrue(wmc.is_pid_alive_safe(os.getpid()))
         self.assertFalse(wmc.is_pid_alive_safe(0))
         self.assertFalse(wmc.is_pid_alive_safe(-1))
-        daemon_src = open(
+        with open(
             os.path.join(os.path.dirname(__file__), "..", "bin", "win_sensor_daemon.pyw"),
             "r", encoding="utf-8"
-        ).read()
+        ) as _df:
+            daemon_src = _df.read()
         self.assertNotIn("os.kill(", daemon_src, "win_sensor_daemon.pyw must not use os.kill on Windows")
 
     def test_stale_music_cmd_not_replayed_on_startup(self):
