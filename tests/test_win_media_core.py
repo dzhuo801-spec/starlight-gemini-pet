@@ -220,6 +220,9 @@ class TestWinMediaCore(unittest.TestCase):
             fp_src = f.read()
         for sym in ("compute_anchor_position", "classify_drag_result", "_hit_test_music_dock", "open_music_switcher_menu", "smart_music_action"):
             self.assertIn(sym, fp_src, f"floating-pet.pyw missing {sym}")
+        # GDI+ Microsoft YaHei UI cannot render supplementary-plane emoji (🎵/💃) or U+23ED-23F8 (⏮/⏸/⏭) -> renders □ tofu!
+        for bad_btn in ('("prev", "⏮"', '("playpause", "⏸"', '("next", "⏭"', '("pick", "🎵切歌"', '("dance", "💃"'):
+            self.assertNotIn(bad_btn, fp_src, f"GDI+ dock must not use tofu-prone glyph: {bad_btn}")
 
 
 if __name__ == "__main__":

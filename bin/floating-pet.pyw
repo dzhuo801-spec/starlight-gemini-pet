@@ -831,6 +831,43 @@ class _RectF(ctypes.Structure):
     _fields_ = [("X", ctypes.c_float), ("Y", ctypes.c_float), ("Width", ctypes.c_float), ("Height", ctypes.c_float)]
 
 
+class _PointF(ctypes.Structure):
+    _fields_ = [("X", ctypes.c_float), ("Y", ctypes.c_float)]
+
+
+_GDIP_EMOJI_MAP = {
+    "🎵": "♪", "🎶": "♫", "🎧": "♪", "🎤": "♪", "💿": "♪", "🎼": "♫",
+    "💃": "♫", "✨": "★", "🌟": "★", "⭐": "★", "💫": "✦", "🪄": "★",
+    "🪙": "币", "💗": "♡", "❤️": "♡", "💕": "♡", "💤": "Zzz",
+    "📍": "◎", "💬": "·", "🔓": "·", "📁": "·", "🔊": "♪", "🔇": "×",
+    "🌧️": "·", "🔥": "·", "🌌": "★", "💻": "·", "🎮": "·", "🍿": "·",
+    "📖": "·", "🔍": "·", "😳": "♡", "🥱": "Zzz", "💢": "!", "🎉": "★",
+    "🎁": "★", "🍚": "·", "🐟": "·", "🍓": "·", "🧋": "·", "🍰": "·",
+    "🍣": "·", "💼": "·", "⚡": "·", "☀️": "★", "🚶": "·", "👾": "·",
+    "🦊": "·", "🌈": "★", "⏮": "|<", "⏭": ">|", "⏯": ">||", "⏸": "||", "▶": ">",
+}
+
+
+def _gdip_safe_text(text: str) -> str:
+    """Replace supplementary-plane / unsupported GDI+ emoji with crisp BMP glyphs so Microsoft YaHei UI NEVER draws □ tofu!"""
+    s = str(text or "")
+    for k, v in _GDIP_EMOJI_MAP.items():
+        if k in s:
+            s = s.replace(k, v)
+    # Strip any remaining non-BMP codepoints (> U+FFFF) and variation selectors (U+FE0E/FE0F)
+    out = []
+    for ch in s:
+        cp = ord(ch)
+        if cp in (0xFE0E, 0xFE0F, 0x200D):
+            continue
+        if cp > 0xFFFF:
+            continue
+        if 0x23E9 <= cp <= 0x23FA:
+            continue
+        out.append(ch)
+    return "".join(out).strip()
+
+
 class Win32GdipLayeredRenderer:
     """True 8-bit per-pixel anti-aliased Win32 UpdateLayeredWindow renderer using stock Windows GDI+ (zero jaggies!)."""
 
@@ -1049,6 +1086,47 @@ class Win32GdipLayeredRenderer:
         gp.GdipAddPathArc(path, ctypes.c_float(x), ctypes.c_float(y + h - d), ctypes.c_float(d), ctypes.c_float(d), ctypes.c_float(90), ctypes.c_float(90))
         gp.GdipClosePathFigure(path)
 
+    def _draw_dock_vector_icon(self, gp, g, bid, cx, cy, sz, color_argb, playing=False):
+        """Draw ultra-crisp anti-aliased vector media icons via GDI+ (100% immune to font tofu □!)."""
+        br = ctypes.c_void_p()
+        if gp.GdipCreateSolidFill(ctypes.c_uint32(color_argb), ctypes.byref(br)) != 0:
+            return
+        try:
+            r = sz * 0.46
+            if bid == "prev":
+                bar_w = max(2.2, sz * 0.16)
+                gp.GdipFillRectangle(g, br, ctypes.c_float(cx - r), ctypes.c_float(cy - r), ctypes.c_float(bar_w), ctypes.c_float(r * 2.0))
+                pts = (_PointF * 3)(
+                    _PointF(cx - r + bar_w + 1.0, cy),
+                    _PointF(cx + r, cy - r),
+                    _PointF(cx + r, cy + r),
+                )
+                gp.GdipFillPolygon(g, br, pts, 3, 0)
+            elif bid == "next":
+                bar_w = max(2.2, sz * 0.16)
+                pts = (_PointF * 3)(
+                    _PointF(cx - r, cy - r),
+                    _PointF(cx - r, cy + r),
+                    _PointF(cx + r - bar_w - 1.0, cy),
+                )
+                gp.GdipFillPolygon(g, br, pts, 3, 0)
+                gp.GdipFillRectangle(g, br, ctypes.c_float(cx + r - bar_w), ctypes.c_float(cy - r), ctypes.c_float(bar_w), ctypes.c_float(r * 2.0))
+            elif bid == "playpause":
+                if playing:
+                    bw = max(2.6, sz * 0.22)
+                    gap = max(2.2, sz * 0.18)
+                    gp.GdipFillRectangle(g, br, ctypes.c_float(cx - gap * 0.5 - bw), ctypes.c_float(cy - r), ctypes.c_float(bw), ctypes.c_float(r * 2.0))
+                    gp.GdipFillRectangle(g, br, ctypes.c_float(cx + gap * 0.5), ctypes.c_float(cy - r), ctypes.c_float(bw), ctypes.c_float(r * 2.0))
+                else:
+                    pts = (_PointF * 3)(
+                        _PointF(cx - r * 0.72, cy - r),
+                        _PointF(cx - r * 0.72, cy + r),
+                        _PointF(cx + r * 0.95, cy),
+                    )
+                    gp.GdipFillPolygon(g, br, pts, 3, 0)
+        finally:
+            gp.GdipDeleteBrush(br)
+
     def render(self, hwnd, win_x, win_y, w, h, sprite_path, outfit_path, size, cx, sy,
                jump_y=0.0, rot_deg=0.0, scale_x=1.0, scale_y=1.0, facing=1.0,
                is_pixel=False, is_sleep=False, bubble_text="", bubble_bottom=94,
@@ -1142,19 +1220,29 @@ class Win32GdipLayeredRenderer:
                                 gp.GdipFillPath(g, b_bh, p_bh)
                                 gp.GdipDeleteBrush(b_bh)
                             gp.GdipDeletePath(p_bh)
-                    b_bt = ctypes.c_void_p()
                     col_bt = 0xFFFFFFFF if is_h else (0xFF7C3AED if bid == "playpause" and music_dock.get("playing") else 0xFF3B2866)
-                    if gp.GdipCreateSolidFill(ctypes.c_uint32(col_bt), ctypes.byref(b_bt)) == 0:
-                        brf = _RectF(float(bx0), float(by0), float(bx1 - bx0), float(by1 - by0))
-                        gp.GdipDrawString(g, ctypes.c_wchar_p(lbl), -1, self.font_bubble, ctypes.byref(brf), self.str_fmt, b_bt)
-                        gp.GdipDeleteBrush(b_bt)
+                    if bid in ("prev", "playpause", "next"):
+                        self._draw_dock_vector_icon(
+                            gp, g, bid,
+                            (bx0 + bx1) / 2.0, (by0 + by1) / 2.0,
+                            min(bx1 - bx0, by1 - by0) * 0.44,
+                            col_bt,
+                            playing=bool(music_dock.get("playing")),
+                        )
+                    else:
+                        b_bt = ctypes.c_void_p()
+                        if gp.GdipCreateSolidFill(ctypes.c_uint32(col_bt), ctypes.byref(b_bt)) == 0:
+                            brf = _RectF(float(bx0), float(by0), float(bx1 - bx0), float(by1 - by0))
+                            gp.GdipDrawString(g, ctypes.c_wchar_p(_gdip_safe_text(lbl)), -1, self.font_bubble, ctypes.byref(brf), self.str_fmt, b_bt)
+                            gp.GdipDeleteBrush(b_bt)
 
             # 5. Crisp Anti-Aliased Rounded Speech Bubble
-            if bubble_text and self.font_bubble and self.str_fmt:
+            safe_bubble = _gdip_safe_text(bubble_text) if bubble_text else ""
+            if safe_bubble and self.font_bubble and self.str_fmt:
                 max_bw = float(max(130, w - 24))
                 lay = _RectF(0.0, 0.0, max_bw - 18.0, float(max(44, eff_bubble_bottom - 12)))
                 bnd = _RectF(0.0, 0.0, 0.0, 0.0)
-                gp.GdipMeasureString(g, ctypes.c_wchar_p(bubble_text), -1, self.font_bubble, ctypes.byref(lay), self.str_fmt, ctypes.byref(bnd), None, None)
+                gp.GdipMeasureString(g, ctypes.c_wchar_p(safe_bubble), -1, self.font_bubble, ctypes.byref(lay), self.str_fmt, ctypes.byref(bnd), None, None)
                 bw = min(max_bw, max(64.0, bnd.Width + 22.0))
                 bh = min(float(max(40, eff_bubble_bottom - 8)), max(28.0, bnd.Height + 13.0))
                 bx = max(8.0, min(float(w) - bw - 8.0, cx - bw / 2.0))
@@ -1188,7 +1276,7 @@ class Win32GdipLayeredRenderer:
                 b_txt = ctypes.c_void_p()
                 if gp.GdipCreateSolidFill(ctypes.c_uint32(0xFF272142), ctypes.byref(b_txt)) == 0:
                     tr = _RectF(bx + 8.0, by + 4.0, bw - 16.0, bh - 8.0)
-                    gp.GdipDrawString(g, ctypes.c_wchar_p(bubble_text), -1, self.font_bubble, ctypes.byref(tr), self.str_fmt, b_txt)
+                    gp.GdipDrawString(g, ctypes.c_wchar_p(safe_bubble), -1, self.font_bubble, ctypes.byref(tr), self.str_fmt, b_txt)
                     gp.GdipDeleteBrush(b_txt)
         finally:
             gp.GdipDeleteGraphics(g)
@@ -1737,11 +1825,11 @@ class FloatingGeminiPet:
         is_playing = bool(snap.get("musicPlaying"))
         dock_h = max(28.0, round(28.0 * sc))
         btn_specs = [
-            ("prev", "⏮", 32.0),
-            ("playpause", "⏸" if is_playing else "▶", 34.0),
-            ("next", "⏭", 32.0),
-            ("pick", "🎵切歌", 58.0),
-            ("dance", "💃", 34.0),
+            ("prev", "", 30.0),
+            ("playpause", "", 32.0),
+            ("next", "", 30.0),
+            ("pick", "♪切歌", 54.0),
+            ("dance", "★舞步", 54.0),
         ]
         pad_x = round(6.0 * sc)
         total_w = pad_x * 2.0 + sum(round(bw * sc) for _, _, bw in btn_specs)
