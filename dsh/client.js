@@ -39,7 +39,7 @@
       const SIZE_KEY = "dsh-starlight-gemini-pet:size";
       const HIDDEN_KEY = "dsh-starlight-gemini-pet:hidden";
       const HANDLED_TS_KEY = "dsh-starlight-gemini-pet:lastPanelAt";
-      const ASSET_VER = "551";
+      const ASSET_VER = "600";
       const SIZES = [
         { label: "小 (104px)", val: 104 },
         { label: "中 (136px)", val: 136 },
@@ -447,6 +447,17 @@
         const [localPose, setLocalPose] = useState("");
         const [hovered, setHovered] = useState(false);
         const [patrol, setPatrol] = useState(false);
+        const [subPop, setSubPop] = useState(""); // "" | "actions" | "music"
+        const [musicHud, setMusicHud] = useState({ playing: false, trackName: "", ambientPreset: "off", source: "" });
+        const liveCtxRef = useRef({ musicPlaying: false, audioPeak: 0, beatPulse: 0, beatBpmEst: 108, trackTitle: "", sceneCategory: "other", afkSec: 0 });
+        const hostAudioRef = useRef({
+          audio: null, ac: null, analyser: null, data: null, srcNode: null,
+          queue: [], idx: -1, playMode: "list", volume: 0.7,
+          trackId: "", trackName: "", playing: false, paused: false,
+          ambientPreset: "off", ambientTimer: null, ambientNoise: null, ambientGain: null,
+          lastBeatPulse: 0,
+        });
+        const idleRef = useRef({ name: "", start: 0, until: 0, nextAt: performance.now() / 1000 + 8, lastName: "", fxSent: false, noteAccum: 0, lastTrack: "" });
 
         // Live refs for smooth 60fps animation & patrol state machine without React render lag
         const spriteWrapRef = useRef(null);
@@ -551,6 +562,239 @@
             window.removeEventListener("sgp:open-panel", onOpen);
           };
         }, []);
+
+        // v6.0 Persistent Shell-Overlay Audio Host (survives closing panel modal & switching chats!)
+        useEffect(() => {
+          const ha = hostAudioRef.current;
+          if (!ha.audio && typeof Audio !== "undefined") {
+            ha.audio = new Audio();
+            ha.audio.crossOrigin = "anonymous";
+          }
+
+          const ensureGraph = () => {
+            if (!ha.ac) {
+              const AC = window.AudioContext || window.webkitAudioContext;
+              if (!AC) return null;
+              ha.ac = new AC();
+              ha.analyser = ha.ac.createAnalyser();
+              ha.analyser.fftSize = 64;
+              ha.analyser.smoothingTimeConstant = 0.78;
+              ha.data = new Uint8Array(ha.analyser.frequencyBinCount);
+              ha.analyser.connect(ha.ac.destination);
+            }
+            if (ha.ac.state === "suspended") ha.ac.resume().catch(() => {});
+            if (ha.audio && !ha.srcNode) {
+              try {
+                ha.srcNode = ha.ac.createMediaElementSource(ha.audio);
+                ha.srcNode.connect(ha.analyser);
+              } catch (_) {}
+            }
+            return ha.ac;
+          };
+
+          const stopAmbient = () => {
+            if (ha.ambientTimer) { clearInterval(ha.ambientTimer); ha.ambientTimer = null; }
+            if (ha.ambientNoise) { try { ha.ambientNoise.stop(); ha.ambientNoise.disconnect(); } catch (_) {} ha.ambientNoise = null; }
+            if (ha.ambientGain) { try { ha.ambientGain.disconnect(); } catch (_) {} ha.ambientGain = null; }
+            ha.ambientPreset = "off";
+          };
+
+          const startAmbient = (preset, vol) => {
+            stopAmbient();
+            if (!preset || preset === "off") return;
+            const ac = ensureGraph();
+            if (!ac) return;
+            if (ha.audio) { ha.audio.pause(); ha.playing = false; ha.paused = false; }
+            ha.ambientPreset = preset;
+            const master = ac.createGain();
+            master.gain.value = Math.max(0.04, Math.min(0.35, (vol ?? ha.volume) * 0.28));
+            master.connect(ha.analyser);
+            ha.ambientGain = master;
+            if (preset === "soft_rain") {
+              const len = ac.sampleRate * 2;
+              const buf = ac.createBuffer(1, len, ac.sampleRate);
+              const ch = buf.getChannelData(0);
+              let b0 = 0, b1 = 0, b2 = 0;
+              for (let i = 0; i < len; i++) {
+                const w = Math.random() * 2 - 1;
+                b0 = 0.997 * b0 + w * 0.029; b1 = 0.985 * b1 + w * 0.032; b2 = 0.95 * b2 + w * 0.048;
+                ch[i] = (b0 + b1 + b2 + w * 0.015) * 0.55;
+              }
+              const src = ac.createBufferSource(); src.buffer = buf; src.loop = true;
+              const flt = ac.createBiquadFilter(); flt.type = "lowpass"; flt.frequency.value = 1150;
+              src.connect(flt); flt.connect(master); src.start();
+              ha.ambientNoise = src;
+            } else if (preset === "starlight_box") {
+              const scale = [523.25, 587.33, 659.25, 783.99, 880, 1046.5, 1174.66, 1318.5];
+              let step = 0;
+              const tickNote = () => {
+                if (ha.ambientPreset !== "starlight_box") return;
+                const f = scale[(step++ * 3 + Math.floor(Math.random() * 3)) % scale.length];
+                const o = ac.createOscillator(), g = ac.createGain();
+                o.type = "sine"; o.frequency.value = f;
+                const t0 = ac.currentTime;
+                g.gain.setValueAtTime(0.0001, t0); g.gain.linearRampToValueAtTime(0.45, t0 + 0.03); g.gain.exponentialRampToValueAtTime(0.0001, t0 + 1.35);
+                o.connect(g); g.connect(master); o.start(t0); o.stop(t0 + 1.4);
+              };
+              tickNote(); ha.ambientTimer = setInterval(tickNote, 640);
+            } else if (preset === "lofi_warm") {
+              const chords = [[261.63, 329.63, 392, 493.88], [220, 261.63, 329.63, 392], [174.61, 220, 261.63, 329.63], [196, 246.94, 293.66, 392]];
+              let ci = 0;
+              const tickCh = () => {
+                if (ha.ambientPreset !== "lofi_warm") return;
+                const ch = chords[ci++ % chords.length]; const t0 = ac.currentTime;
+                ch.forEach((f) => {
+                  const o = ac.createOscillator(), g = ac.createGain(), flt = ac.createBiquadFilter();
+                  o.type = "triangle"; o.frequency.value = f; flt.type = "lowpass"; flt.frequency.value = 780;
+                  g.gain.setValueAtTime(0.0001, t0); g.gain.linearRampToValueAtTime(0.16, t0 + 0.28); g.gain.exponentialRampToValueAtTime(0.0001, t0 + 2.35);
+                  o.connect(flt); flt.connect(g); g.connect(master); o.start(t0); o.stop(t0 + 2.4);
+                });
+              };
+              tickCh(); ha.ambientTimer = setInterval(tickCh, 2200);
+            }
+          };
+
+          const broadcastState = () => {
+            let bars = null;
+            let beatPulse = 0;
+            const localActive = Boolean((ha.audio && !ha.audio.paused && !ha.audio.ended) || ha.ambientPreset !== "off");
+            if (localActive && ha.analyser && ha.data) {
+              ha.analyser.getByteFrequencyData(ha.data);
+              bars = Array.from({ length: 24 }, (_, i) => (ha.data[i] || 0) / 255);
+              let bass = 0;
+              for (let i = 0; i < 6; i++) bass += ha.data[i];
+              beatPulse = Math.min(1, (bass / (6 * 255)) * 1.45);
+            }
+            ha.lastBeatPulse = beatPulse;
+            const ambLabel = { starlight_box: "🌌 星光八音盒", soft_rain: "🌧️ 窗边微雨", lofi_warm: "☕ 深夜 Lo-Fi" }[ha.ambientPreset] || "";
+            const stObj = {
+              playing: localActive,
+              paused: Boolean(ha.paused),
+              trackId: ha.trackId,
+              trackName: ha.ambientPreset !== "off" ? ambLabel : ha.trackName,
+              volume: ha.volume,
+              ambientPreset: ha.ambientPreset,
+              bars,
+              beatPulse,
+            };
+            setMusicHud((prev) =>
+              prev.playing === stObj.playing && prev.trackName === stObj.trackName && prev.ambientPreset === stObj.ambientPreset
+                ? prev
+                : { playing: stObj.playing, trackName: stObj.trackName, ambientPreset: stObj.ambientPreset, source: localActive ? "local" : "" }
+            );
+            try {
+              document.querySelectorAll("iframe").forEach((fr) => {
+                if (fr.contentWindow) fr.contentWindow.postMessage({ type: "sgp:music-state", state: stObj }, "*");
+              });
+            } catch (_) {}
+          };
+
+          const playQueueIdx = (idx) => {
+            if (!ha.audio || idx < 0 || idx >= ha.queue.length) return;
+            stopAmbient();
+            ensureGraph();
+            ha.idx = idx;
+            const tr = ha.queue[idx];
+            ha.trackId = tr.id; ha.trackName = tr.name; ha.playing = true; ha.paused = false;
+            ha.audio.src = `/gemini-pet/api/music/stream?id=${encodeURIComponent(tr.id)}`;
+            ha.audio.volume = ha.volume;
+            ha.audio.play().catch(() => {});
+            broadcastState();
+          };
+
+          const onEnded = () => {
+            if (!ha.queue.length) return;
+            if (ha.playMode === "loop") playQueueIdx(ha.idx);
+            else if (ha.playMode === "shuffle") playQueueIdx(Math.floor(Math.random() * ha.queue.length));
+            else playQueueIdx((ha.idx + 1) % ha.queue.length);
+          };
+          if (ha.audio) ha.audio.addEventListener("ended", onEnded);
+
+          const onMessage = (ev) => {
+            if (!ev?.data || ev.data.type !== "sgp:music-cmd") return;
+            const { cmd, payload } = ev.data;
+            const p = payload || {};
+            if (cmd === "playTrack" && p.trackId) {
+              if (Array.isArray(p.queue) && p.queue.length) ha.queue = p.queue;
+              if (typeof p.volume === "number") ha.volume = Math.max(0, Math.min(1, p.volume));
+              if (p.playMode) ha.playMode = p.playMode;
+              const found = ha.queue.findIndex((x) => x.id === p.trackId);
+              if (found >= 0) playQueueIdx(found);
+              else {
+                ha.queue = [{ id: p.trackId, name: p.trackName || "本地音乐" }, ...ha.queue];
+                playQueueIdx(0);
+              }
+            } else if (cmd === "toggle") {
+              if (ha.ambientPreset !== "off") { stopAmbient(); }
+              else if (ha.audio && ha.trackId) {
+                if (ha.audio.paused) { ensureGraph(); ha.audio.play().catch(() => {}); ha.playing = true; ha.paused = false; }
+                else { ha.audio.pause(); ha.playing = false; ha.paused = true; }
+              }
+              broadcastState();
+            } else if (cmd === "next" && ha.queue.length) {
+              playQueueIdx((ha.idx + 1) % ha.queue.length);
+            } else if (cmd === "prev" && ha.queue.length) {
+              playQueueIdx((ha.idx - 1 + ha.queue.length) % ha.queue.length);
+            } else if (cmd === "stop") {
+              stopAmbient();
+              if (ha.audio) { ha.audio.pause(); ha.playing = false; ha.paused = false; }
+              broadcastState();
+            } else if (cmd === "volume" && typeof p.volume === "number") {
+              ha.volume = Math.max(0, Math.min(1, p.volume));
+              if (ha.audio) ha.audio.volume = ha.volume;
+              if (ha.ambientGain) ha.ambientGain.gain.value = Math.max(0.04, Math.min(0.35, ha.volume * 0.28));
+              broadcastState();
+            } else if (cmd === "playMode" && p.playMode) {
+              ha.playMode = p.playMode;
+            } else if (cmd === "ambient") {
+              startAmbient(p.preset, p.volume);
+              broadcastState();
+            } else if (cmd === "sync") {
+              broadcastState();
+            }
+          };
+          window.addEventListener("message", onMessage);
+
+          const specIv = setInterval(() => {
+            if ((ha.audio && !ha.audio.paused && !ha.audio.ended) || ha.ambientPreset !== "off") {
+              broadcastState();
+            }
+          }, 70);
+
+          // Adaptive poll for Windows CoreAudio / SMTC / local scene context (260ms during active PC music, 1.5s when idle)
+          let lcAlive = true;
+          let lcTimer = null;
+          const pollLiveCtx = async () => {
+            if (!lcAlive) return;
+            try {
+              const r = await fetch("/gemini-pet/api/live-context", { cache: "no-store" });
+              if (r.ok) {
+                const j = await r.json();
+                if (lcAlive && j) {
+                  liveCtxRef.current = j;
+                  if (j.musicPlaying && j.trackTitle && j.trackTitle !== idleRef.current.lastTrack) {
+                    idleRef.current.lastTrack = j.trackTitle;
+                    flashBubble(`🎵 正在听：《${j.trackTitle.slice(0, 22)}》~ 跟着踩点摇摆 ♪`, 3400);
+                  }
+                }
+              }
+            } catch (_) {}
+            if (lcAlive) {
+              const fast = Boolean(liveCtxRef.current?.musicPlaying);
+              lcTimer = setTimeout(pollLiveCtx, fast ? 260 : 1500);
+            }
+          };
+          pollLiveCtx();
+
+          return () => {
+            lcAlive = false;
+            if (lcTimer) clearTimeout(lcTimer);
+            clearInterval(specIv);
+            window.removeEventListener("message", onMessage);
+            if (ha.audio) ha.audio.removeEventListener("ended", onEnded);
+            stopAmbient();
+          };
+        }, [flashBubble]);
 
         // 60 FPS Spring Physics + Expressive Choreography + Autonomous Patrol AI Loop
         // Works seamlessly in BOTH composer-docked AND free-floating modes!
@@ -734,14 +978,78 @@
                 tgtRot += Math.sin(el * 9.0) * 5.5;
               }
             } else {
-              // Gentle organic idle / thinking breathing
+              // v6.0 Real-Time Music Beat Dance (Local Persistent Audio OR Windows CoreAudio) + 12 Autonomous Idle Routines
+              const ha = hostAudioRef.current;
+              const lc = liveCtxRef.current || {};
+              const localMusicOn = Boolean((ha.audio && !ha.audio.paused && !ha.audio.ended) || ha.ambientPreset !== "off");
+              const extMusicOn = Boolean(lc.musicPlaying);
               const busy = activityRef.current === "thinking" || activityRef.current === "tool";
-              const breath = Math.sin(t * (busy ? 5.2 : 2.7));
-              tgtSx -= breath * 0.015;
-              tgtSy += breath * 0.018;
-              if (!ph.animMode) {
-                tgtRot += Math.sin(t * (busy ? 4.2 : 1.7)) * (busy ? 3.5 : 1.8);
-                extraBob = Math.max(extraBob, (0.5 + 0.5 * breath) * (busy ? 6.5 : 3.5));
+              if ((localMusicOn || extMusicOn) && !busy && !ph.animMode) {
+                const bpm = Math.max(70, Math.min(180, Number(lc.beatBpmEst || 112)));
+                const wave = Math.pow(0.5 + 0.5 * Math.sin(t * (bpm / 60) * Math.PI * 2), 2);
+                const pulse = localMusicOn
+                  ? Math.max(ha.lastBeatPulse || 0, wave * 0.42)
+                  : Math.max(Number(lc.beatPulse || 0), Number(lc.audioPeak || 0) * 1.15, wave * 0.38);
+                extraBob = Math.max(extraBob, pulse * 14);
+                tgtRot += Math.sin(t * (bpm / 60) * Math.PI) * 8.2;
+                tgtSx += (0.4 - pulse) * 0.085;
+                tgtSy += (pulse - 0.4) * 0.105;
+                idleRef.current.noteAccum += dt;
+                if (idleRef.current.noteAccum >= 0.85 && pulse > 0.35) {
+                  idleRef.current.noteAccum = 0;
+                  emitFx(["♪", "♫", "♬", "✨"], 1);
+                }
+              } else {
+                const breath = Math.sin(t * (busy ? 5.2 : 2.7));
+                tgtSx -= breath * 0.015;
+                tgtSy += breath * 0.018;
+                if (!ph.animMode) {
+                  const idl = idleRef.current;
+                  if (!busy && idl.name && t < idl.until) {
+                    const el = t - idl.start;
+                    const dur = Math.max(0.5, idl.until - idl.start);
+                    const rn = idl.name;
+                    if (rn === "ear_twitch") {
+                      const tw = Math.sin(el * 24) * Math.max(0, 1 - el / dur);
+                      tgtRot += tw * 6.5; tgtSy += Math.abs(tw) * 0.05;
+                    } else if (rn === "look_around") {
+                      ph.facing = el < dur * 0.5 ? -1 : 1;
+                      tgtRot += Math.sin(el * 3.5) * 4.5;
+                    } else if (rn === "stretch") {
+                      const p = Math.sin((el / dur) * Math.PI);
+                      tgtSy += p * 0.14; tgtSx -= p * 0.09; extraBob = Math.max(extraBob, p * 6);
+                    } else if (rn === "happy_hop") {
+                      const hop = Math.abs(Math.sin(el * 8.5));
+                      extraBob = Math.max(extraBob, hop * 14); tgtSx -= hop * 0.05; tgtSy += hop * 0.06;
+                    } else if (rn === "spin_twirl") {
+                      ph.facing = el / dur < 0.5 ? -1 : 1;
+                      tgtRot += Math.sin((el / dur) * Math.PI * 2) * 9.5;
+                      extraBob = Math.max(extraBob, Math.sin((el / dur) * Math.PI) * 9);
+                    } else if (rn === "tail_wag") {
+                      tgtRot += Math.sin(el * 11) * 7;
+                    } else if (rn === "hum_tune") {
+                      tgtRot += Math.sin(el * 5.2) * 6;
+                      extraBob = Math.max(extraBob, Math.abs(Math.sin(el * 5.2)) * 4);
+                      if (!idl.fxSent && el > 0.45) { idl.fxSent = true; emitFx(["♪", "♫"], 1); }
+                    } else if (rn === "daydream_nod") {
+                      if (el < dur * 0.72) { tgtRot += Math.sin(el * 2.4) * 8.5; tgtSy -= 0.04; }
+                      else { extraBob = Math.max(extraBob, 10); tgtSy += 0.07; }
+                    }
+                  } else if (idl.name) {
+                    idl.lastName = idl.name; idl.name = ""; ph.facing = 1;
+                    idl.nextAt = t + 7.5 + Math.random() * 8;
+                  } else if (!busy && t >= idl.nextAt) {
+                    const pool = ["ear_twitch", "look_around", "stretch", "happy_hop", "spin_twirl", "tail_wag", "hum_tune", "daydream_nod"].filter((x) => x !== idl.lastName);
+                    const nxt = pool[Math.floor(Math.random() * pool.length)];
+                    const dur = 1.8 + Math.random() * 1.6;
+                    idl.name = nxt; idl.start = t; idl.until = t + dur; idl.fxSent = false;
+                    if (nxt === "look_around") flashPose("curious", dur * 1000);
+                    else if (nxt === "spin_twirl") { flashPose("cheer", dur * 1000); emitFx(["✨", "⭐"], 2); }
+                  } else {
+                    tgtRot += Math.sin(t * (busy ? 4.2 : 1.7)) * (busy ? 3.5 : 1.8);
+                    extraBob = Math.max(extraBob, (0.5 + 0.5 * breath) * (busy ? 6.5 : 3.5));
+                  }
+                }
               }
             }
 
@@ -1350,8 +1658,40 @@
           );
         }
 
+        const triggerDshAction = async (poseId, line, fxChars) => {
+          setSubPop(""); setMenuOpen(false);
+          flashPose(poseId, 3400);
+          startAnim(poseId === "music" ? "sing" : "pat", 2.0, { jumpVy: 115 });
+          emitFx(fxChars || ["✨"], 3);
+          flashBubble(line, 3400);
+          try {
+            await fetch("/gemini-pet/api/action", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ pose: poseId, line }),
+            });
+          } catch (_) {}
+        };
+
+        const controlSysMedia = async (action) => {
+          try {
+            await fetch("/gemini-pet/api/music/control", {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: JSON.stringify({ action }),
+            });
+          } catch (_) {}
+          flashPose("music", 2000);
+          emitFx(["♪", "♫"], 2);
+        };
+
         // Shimmer-free crisp rendering: both 768px original AND 6x-preupscaled 768px pixel master scale cleanly with smooth auto!
         const imgRenderStyle = { imageRendering: "auto" };
+        const effectivePose =
+          !localPose && (musicHud.playing || liveCtxRef.current?.musicPlaying) && activityRef.current === "idle"
+            ? "music"
+            : pose;
+        const isBackOutfit = outfit === "angel_wings";
 
         const curContainerX = patrol ? renderXYRef.current.x : effectivePos.x;
         const curContainerY = patrol ? renderXYRef.current.y : effectivePos.y;
@@ -1453,7 +1793,7 @@
                         marginBottom: "4px",
                       },
                     },
-                    `✨ Lv.${petState.level} · 🪙${petState.coins} · 🍚${Math.round(petState.hunger)}% · ⚡${Math.round(petState.energy)}%`
+                    `✨ Lv.${petState.level} ${petState.levelTitle || ""} · 🪙${petState.coins} · 🍚${Math.round(petState.hunger)}% · ⚡${Math.round(petState.energy)}%`
                   ),
                   h("div", { className: "sgp-mi", onClick: () => { setMenuOpen(false); setPanelOpen(true); } }, "🎀 打开完整互动面板 / 聊天"),
                   h("div", { className: "sgp-mi", onClick: () => playQuickRps("") }, "✊ 快捷剪刀石头布 (+星币)"),
@@ -1537,21 +1877,7 @@
                   willChange: "transform",
                 },
               },
-              h("img", {
-                src: spriteUrl(artStyle, pose),
-                draggable: false,
-                alt: "Starlight Gemini Pet",
-                style: {
-                  position: "absolute",
-                  inset: 0,
-                  width: "100%",
-                  height: "100%",
-                  objectFit: "contain",
-                  pointerEvents: "none",
-                  ...imgRenderStyle,
-                },
-              }),
-              outfit !== "classic"
+              outfit !== "classic" && isBackOutfit
                 ? h("img", {
                     src: outfitUrl(artStyle, outfit),
                     draggable: false,
@@ -1563,11 +1889,112 @@
                       height: "100%",
                       objectFit: "contain",
                       pointerEvents: "none",
+                      zIndex: 1,
+                      ...imgRenderStyle,
+                    },
+                  })
+                : null,
+              h("img", {
+                src: spriteUrl(artStyle, effectivePose),
+                draggable: false,
+                alt: "Starlight Gemini Pet",
+                style: {
+                  position: "absolute",
+                  inset: 0,
+                  width: "100%",
+                  height: "100%",
+                  objectFit: "contain",
+                  pointerEvents: "none",
+                  zIndex: 2,
+                  ...imgRenderStyle,
+                },
+              }),
+              outfit !== "classic" && !isBackOutfit
+                ? h("img", {
+                    src: outfitUrl(artStyle, outfit),
+                    draggable: false,
+                    alt: "",
+                    style: {
+                      position: "absolute",
+                      inset: 0,
+                      width: "100%",
+                      height: "100%",
+                      objectFit: "contain",
+                      pointerEvents: "none",
+                      zIndex: 3,
                       ...imgRenderStyle,
                     },
                   })
                 : null
             ),
+            subPop === "actions" && !menuOpen
+              ? h(
+                  "div",
+                  {
+                    onClick: (e) => e.stopPropagation(),
+                    style: {
+                      position: "absolute",
+                      bottom: size + 10 + "px",
+                      left: "50%",
+                      transform: "translateX(-50%)",
+                      display: "grid",
+                      gridTemplateColumns: "repeat(2, 1fr)",
+                      gap: "4px",
+                      padding: "6px",
+                      borderRadius: "12px",
+                      background: "rgba(252, 248, 255, 0.98)",
+                      border: "1px solid rgba(139, 92, 246, 0.34)",
+                      boxShadow: "0 8px 22px rgba(49, 32, 84, 0.2)",
+                      whiteSpace: "nowrap",
+                      zIndex: 9180,
+                    },
+                  },
+                  h("button", { type: "button", className: "sgp-qbtn", onClick: () => triggerDshAction("music", "🎧 戴上星芒耳机听歌摇摆 ♪", ["♪", "♫"]) }, "🎧 听歌"),
+                  h("button", { type: "button", className: "sgp-qbtn", onClick: () => triggerDshAction("code", "💻 陪主人敲代码中 ✨", ["★", "✨"]) }, "💻 敲代码"),
+                  h("button", { type: "button", className: "sgp-qbtn", onClick: () => triggerDshAction("shy", "😳 呜哇…会脸红的啦 ♡", ["♡", "💗"]) }, "😳 害羞"),
+                  h("button", { type: "button", className: "sgp-qbtn", onClick: () => triggerDshAction("curious", "🔍 举起放大镜找 Bug~", ["?", "✨"]) }, "🔍 侦探"),
+                  h("button", { type: "button", className: "sgp-qbtn", onClick: () => triggerDshAction("yawn", "🥱 哈欠…记得休息哦", ["z", "Z"]) }, "🥱 哈欠"),
+                  h("button", { type: "button", className: "sgp-qbtn", onClick: () => triggerDshAction("sulk", "💢 哼！快摸头哄我~", ["💢"]) }, "💢 撒娇"),
+                  h("button", { type: "button", className: "sgp-qbtn", onClick: () => { setSubPop(""); playQuickRps(""); } }, "✊ 猜拳"),
+                  h("button", { type: "button", className: "sgp-qbtn", onClick: () => { setSubPop(""); castQuickMagic(); } }, "🪄 魔术")
+                )
+              : null,
+            subPop === "music" && !menuOpen
+              ? h(
+                  "div",
+                  {
+                    onClick: (e) => e.stopPropagation(),
+                    style: {
+                      position: "absolute",
+                      bottom: size + 10 + "px",
+                      left: "50%",
+                      transform: "translateX(-50%)",
+                      display: "flex",
+                      flexDirection: "column",
+                      gap: "4px",
+                      padding: "7px 8px",
+                      minWidth: "184px",
+                      borderRadius: "12px",
+                      background: "rgba(252, 248, 255, 0.98)",
+                      border: "1px solid rgba(139, 92, 246, 0.34)",
+                      boxShadow: "0 8px 22px rgba(49, 32, 84, 0.2)",
+                      zIndex: 9180,
+                    },
+                  },
+                  h("div", { style: { fontSize: "11px", fontWeight: 700, color: "#5B21B6", textAlign: "center", maxWidth: "180px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } },
+                    musicHud.playing ? `🎵 ${musicHud.trackName}` : (liveCtxRef.current?.trackTitle ? `🎧 ${liveCtxRef.current.trackTitle}` : "🎵 电脑音乐 & 放松氛围")),
+                  h("div", { style: { display: "flex", justifyContent: "center", gap: "4px" } },
+                    h("button", { type: "button", className: "sgp-qbtn", onClick: () => controlSysMedia("prev") }, "⏮"),
+                    h("button", { type: "button", className: "sgp-qbtn", onClick: () => controlSysMedia("playpause") }, "⏯ 播放/停"),
+                    h("button", { type: "button", className: "sgp-qbtn", onClick: () => controlSysMedia("next") }, "⏭")
+                  ),
+                  h("div", { style: { display: "flex", justifyContent: "center", gap: "4px", borderTop: "1px dashed rgba(139,92,246,0.2)", paddingTop: "4px" } },
+                    h("button", { type: "button", className: "sgp-qbtn", onClick: () => { window.postMessage({ type: "sgp:music-cmd", cmd: "ambient", payload: { preset: musicHud.ambientPreset === "starlight_box" ? "off" : "starlight_box" } }, "*"); } }, "🌌八音盒"),
+                    h("button", { type: "button", className: "sgp-qbtn", onClick: () => { window.postMessage({ type: "sgp:music-cmd", cmd: "ambient", payload: { preset: musicHud.ambientPreset === "soft_rain" ? "off" : "soft_rain" } }, "*"); } }, "🌧️微雨"),
+                    h("button", { type: "button", className: "sgp-qbtn", onClick: () => { setSubPop(""); setPanelOpen(true); } }, "📂点唱机")
+                  )
+                )
+              : null,
             hovered && !menuOpen
               ? h(
                   "div",
@@ -1589,10 +2016,9 @@
                       zIndex: 9150,
                     },
                   },
-                  h("button", { type: "button", className: "sgp-qbtn", onClick: () => setPanelOpen(true) }, "🎀面板"),
-                  h("button", { type: "button", className: "sgp-qbtn", onClick: () => playQuickRps("") }, "✊猜拳"),
-                  h("button", { type: "button", className: "sgp-qbtn", onClick: castQuickMagic }, "🪄魔术"),
-                  h("button", { type: "button", className: "sgp-qbtn", onClick: singQuickDance }, "🎤唱歌"),
+                  h("button", { type: "button", className: "sgp-qbtn", onClick: () => { setSubPop(""); setPanelOpen(true); } }, "🎀面板"),
+                  h("button", { type: "button", className: "sgp-qbtn", onClick: () => setSubPop((v) => (v === "actions" ? "" : "actions")), style: subPop === "actions" ? { background: "#5B21B6", color: "#fff" } : undefined }, "🎭动作"),
+                  h("button", { type: "button", className: "sgp-qbtn", onClick: () => setSubPop((v) => (v === "music" ? "" : "music")), style: (subPop === "music" || musicHud.playing) ? { background: "#7C3AED", color: "#fff" } : undefined }, "🎵音乐"),
                   h(
                     "button",
                     {

@@ -9,7 +9,6 @@
  * - Registers /gemini-pet slash command, gemini_pet_say & gemini_pet_open tools, and DSH skill
  */
 import fs from "node:fs";
-import os from "node:os";
 import path from "node:path";
 import { spawn } from "node:child_process";
 import { fileURLToPath } from "node:url";
@@ -25,6 +24,25 @@ import {
   getTelemetry,
   resetApiUsage,
 } from "../bin/llm-chat.mjs";
+import {
+  GLOBAL_DATA_DIR,
+  STATE_FILE,
+  POSES,
+  getLevelTitle,
+  readState,
+  writeState,
+  pullGacha,
+  claimDailyCheckIn,
+  claimAchievement,
+} from "../bin/pet-state.mjs";
+import {
+  scanMusicLibrary,
+  resolveTrackPath,
+  updateMusicFolders,
+  readLiveContext,
+  sendSystemMediaControl,
+  sendJukeboxCommand,
+} from "../bin/music-service.mjs";
 
 export const name = "dsh-starlight-gemini-pet";
 export const inject = ["webServer", "agents", "commands", "skills", "tools"];
@@ -33,8 +51,6 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = path.resolve(__dirname, "..");
 const APP_HTML_PATH = path.join(PLUGIN_ROOT, "app", "pet-mcp-app.html");
 const ASSETS_DIR = path.join(PLUGIN_ROOT, "assets");
-const GLOBAL_DATA_DIR = path.join(os.homedir(), ".gemini", "config", "starlight-gemini-pet-data");
-const STATE_FILE = path.join(GLOBAL_DATA_DIR, "pet_state.json");
 const PANEL_SIGNAL_FILE = path.join(GLOBAL_DATA_DIR, "dsh_panel_signal.json");
 
 const MIME = {
@@ -48,220 +64,6 @@ const MIME = {
   ".html": "text/html; charset=utf-8",
   ".js": "application/javascript; charset=utf-8",
 };
-
-function defaultFloating() {
-  return {
-    enabled: true,
-    anchor: "corner_br",
-    size: 175,
-    alpha: 1.0,
-    followAntigravity: true,
-    brOffsetX: 8,
-    brOffsetY: 8,
-    composerOffsetX: 96,
-    composerOffsetY: 124,
-    freeX: null,
-    freeY: null,
-  };
-}
-
-function defaultState() {
-  return {
-    schemaVersion: 3,
-    hunger: 82,
-    mood: 86,
-    energy: 92,
-    sulking: false,
-    lastInteractAt: Date.now(),
-    level: 1,
-    xp: 10,
-    coins: 120,
-    muted: false,
-    pomoMins: 25,
-    spriteStyle: "original",
-    outfit: "classic",
-    unlockedOutfits: ["classic"],
-    unlockedToys: ["yarn", "wand"],
-    inventory: {
-      candy: 2,
-      fish: 1,
-      daifuku: 0,
-      boba: 0,
-      cake: 0,
-      sushi: 0,
-      sundae: 0,
-      coffee: 0,
-    },
-    lastDailyClaim: "",
-    displayMode: "full",
-    layout: {
-      scale: 100,
-      posX: 50,
-      posY: 0,
-      corner: "center",
-      opacity: 100,
-    },
-    floating: defaultFloating(),
-    fieldTimestamps: {
-      spriteStyle: 0,
-      outfit: 0,
-      floating: 0,
-    },
-    stats: {
-      pats: 0,
-      pokes: 0,
-      feeds: 0,
-      maxCombo: 0,
-      focusMins: 0,
-      jobsDone: 0,
-      coinsEarned: 120,
-    },
-    updatedAt: Date.now(),
-  };
-}
-
-function ensureDataDir() {
-  try {
-    fs.mkdirSync(GLOBAL_DATA_DIR, { recursive: true });
-  } catch (_) {}
-}
-
-function normalizeState(raw) {
-  const def = defaultState();
-  if (!raw || typeof raw !== "object") return def;
-  const lay = { ...def.layout, ...(raw.layout || {}) };
-  if (lay.posX === 84) {
-    lay.posX = 50;
-    lay.posY = 0;
-    lay.corner = "center";
-  }
-  return {
-    ...def,
-    ...raw,
-    displayMode: "full",
-    schemaVersion: 3,
-    spriteStyle: raw.spriteStyle === "pixel" ? "pixel" : "original",
-    unlockedOutfits: Array.from(
-      new Set([
-        "classic",
-        ...(Array.isArray(raw.unlockedOutfits) ? raw.unlockedOutfits : []),
-      ])
-    ),
-    unlockedToys: Array.from(
-      new Set([
-        "yarn",
-        "wand",
-        ...(Array.isArray(raw.unlockedToys) ? raw.unlockedToys : []),
-      ])
-    ),
-    inventory: { ...def.inventory, ...(raw.inventory || {}) },
-    layout: lay,
-    floating: { ...def.floating, ...(raw.floating || {}) },
-    fieldTimestamps: {
-      spriteStyle: Number(raw.fieldTimestamps?.spriteStyle || 0),
-      outfit: Number(raw.fieldTimestamps?.outfit || 0),
-      floating: Number(raw.fieldTimestamps?.floating || 0),
-    },
-    stats: { ...def.stats, ...(raw.stats || {}) },
-  };
-}
-
-function readState() {
-  try {
-    if (fs.existsSync(STATE_FILE)) {
-      return normalizeState(JSON.parse(fs.readFileSync(STATE_FILE, "utf8")));
-    }
-  } catch (_) {}
-  return defaultState();
-}
-
-function totalProgressScore(s) {
-  const st = s.stats || {};
-  return (
-    (s.level || 1) * 1000 +
-    (s.xp || 0) +
-    (st.pats || 0) +
-    (st.pokes || 0) +
-    (st.feeds || 0) +
-    (st.jobsDone || 0)
-  );
-}
-
-function writeState(incoming, forceReset = false, allowDisableFloating = false) {
-  ensureDataDir();
-  const prev = readState();
-  const isPassive = Boolean(incoming && incoming._passive);
-  const cleanedIncoming = incoming && typeof incoming === "object" ? { ...incoming } : incoming;
-  if (cleanedIncoming && typeof cleanedIncoming === "object") delete cleanedIncoming._passive;
-  const next = normalizeState(cleanedIncoming);
-  const now = Date.now();
-
-  if (!forceReset) {
-    const prevScore = totalProgressScore(prev);
-    const nextScore = totalProgressScore(next);
-    const looksLikeFreshDefault =
-      next.level === 1 &&
-      next.stats.pats + next.stats.pokes + next.stats.feeds + next.stats.jobsDone === 0;
-    if (prevScore > 1050 && looksLikeFreshDefault && nextScore < prevScore) {
-      return prev;
-    }
-
-    const prevTs = prev.fieldTimestamps || { spriteStyle: 0, outfit: 0, floating: 0 };
-    const incTs = next.fieldTimestamps || { spriteStyle: 0, outfit: 0, floating: 0 };
-
-    if (isPassive || incTs.spriteStyle < prevTs.spriteStyle) {
-      next.spriteStyle = prev.spriteStyle;
-      next.fieldTimestamps.spriteStyle = prevTs.spriteStyle;
-    } else if (next.spriteStyle !== prev.spriteStyle) {
-      next.fieldTimestamps.spriteStyle = Math.max(now, incTs.spriteStyle);
-    } else {
-      next.fieldTimestamps.spriteStyle = Math.max(prevTs.spriteStyle, incTs.spriteStyle);
-    }
-
-    if (isPassive || incTs.outfit < prevTs.outfit) {
-      next.outfit = prev.outfit;
-      next.fieldTimestamps.outfit = prevTs.outfit;
-    } else if (next.outfit !== prev.outfit) {
-      next.fieldTimestamps.outfit = Math.max(now, incTs.outfit);
-    } else {
-      next.fieldTimestamps.outfit = Math.max(prevTs.outfit, incTs.outfit);
-    }
-
-    if (isPassive || (!allowDisableFloating && incTs.floating < prevTs.floating)) {
-      next.floating = { ...prev.floating };
-      next.fieldTimestamps.floating = prevTs.floating;
-    } else {
-      next.fieldTimestamps.floating = Math.max(prevTs.floating, incTs.floating, allowDisableFloating ? now : 0);
-    }
-
-    if (!allowDisableFloating && prev.floating?.enabled === true && next.floating?.enabled === false) {
-      next.floating.enabled = true;
-    }
-    next.unlockedOutfits = Array.from(
-      new Set([...prev.unlockedOutfits, ...next.unlockedOutfits])
-    );
-    next.unlockedToys = Array.from(
-      new Set([...prev.unlockedToys, ...next.unlockedToys])
-    );
-    if (next.level < prev.level) {
-      next.level = prev.level;
-      next.xp = Math.max(next.xp, prev.xp);
-    }
-    next.stats.pats = Math.max(prev.stats.pats, next.stats.pats);
-    next.stats.pokes = Math.max(prev.stats.pokes, next.stats.pokes);
-    next.stats.feeds = Math.max(prev.stats.feeds, next.stats.feeds);
-    next.stats.maxCombo = Math.max(prev.stats.maxCombo, next.stats.maxCombo);
-    next.stats.focusMins = Math.max(prev.stats.focusMins, next.stats.focusMins);
-    next.stats.jobsDone = Math.max(prev.stats.jobsDone, next.stats.jobsDone);
-    next.stats.coinsEarned = Math.max(prev.stats.coinsEarned, next.stats.coinsEarned);
-  }
-
-  next.updatedAt = now;
-  const tmpFile = `${STATE_FILE}.${process.pid}.${now}.tmp`;
-  fs.writeFileSync(tmpFile, JSON.stringify(next, null, 2), "utf8");
-  fs.renameSync(tmpFile, STATE_FILE);
-  return next;
-}
 
 function controlFloatingDesktopPet(opts = {}) {
   const cur = readState();
@@ -327,6 +129,7 @@ const DSH_HTTP_BRIDGE_SCRIPT = `<script>
           });
         }
         return {
+          isDshHost: true,
           canMessage: true,
           canServerTools: true,
           async saveState(stateObj, forceReset) {
@@ -361,6 +164,30 @@ const DSH_HTTP_BRIDGE_SCRIPT = `<script>
           },
           async manageChatSessions(opts) {
             return await req("/gemini-pet/api/sessions", "POST", opts || { action: "list" });
+          },
+          async getLiveContext() {
+            return await req("/gemini-pet/api/live-context", "GET");
+          },
+          async musicList() {
+            return await req("/gemini-pet/api/music/list", "GET");
+          },
+          async musicFolders(action, folderPath) {
+            return await req("/gemini-pet/api/music/folders", "POST", { action, folderPath: folderPath || "" });
+          },
+          async musicPlay(opts) {
+            return await req("/gemini-pet/api/music/control", "POST", opts || {});
+          },
+          async musicControl(action) {
+            return await req("/gemini-pet/api/music/control", "POST", { action: action || "playpause" });
+          },
+          async pullGacha() {
+            return await req("/gemini-pet/api/gacha", "POST", {});
+          },
+          async claimCheckIn() {
+            return await req("/gemini-pet/api/checkin", "POST", {});
+          },
+          async claimAchievement(id) {
+            return await req("/gemini-pet/api/achievement", "POST", { id });
           },
           async sendChat(text) {
             await req("/gemini-pet/api/say", "POST", { text: String(text || ""), pose: "cheer" });
@@ -474,7 +301,7 @@ export function apply(ctx, config = {}) {
   function setBubble(text, pose = null, ms = 5500) {
     live.bubble = String(text || "").slice(0, 140);
     live.bubbleUntil = Date.now() + ms;
-    if (pose && ["idle", "pat", "poke", "eat", "sleep", "cheer"].includes(pose)) {
+    if (pose && POSES.includes(pose)) {
       live.pose = pose;
     }
     live.updatedAt = Date.now();
@@ -487,14 +314,14 @@ export function apply(ctx, config = {}) {
     switch (event?.type) {
       case "turn/start":
         live.activity = "thinking";
-        live.pose = "idle";
+        live.pose = "curious";
         live.turnStartedAt = Date.now();
         if (data.turn !== undefined && data.turn !== null) {
           live.currentTurn = data.turn;
         }
         live.turnTools = 0;
         live.toolName = "";
-        setBubble("正在认真帮主人思考中… ✨", "idle", 4000);
+        setBubble("举起星芒放大镜认真思考中… ✨", "curious", 4000);
         break;
       case "tool/call": {
         live.activity = "tool";
@@ -508,12 +335,12 @@ export function apply(ctx, config = {}) {
         if (shortName === "gemini_pet_open") {
           live.panelTurns.add(String(data.turn ?? live.currentTurn ?? ""));
         }
-        setBubble(`正在「${live.toolName}」中… 🛠️`, "cheer", 4500);
+        setBubble(`正在「${live.toolName}」陪主人敲代码… 💻`, "code", 4500);
         break;
       }
       case "approval/asked":
         live.activity = "approval";
-        setBubble("! 主人快来点批准一下嘛~", "poke", 18000);
+        setBubble("! 主人快来点批准一下嘛~", "curious", 18000);
         break;
       case "approval/decided":
         live.activity = "thinking";
@@ -537,7 +364,7 @@ export function apply(ctx, config = {}) {
         live.turnStartedAt = 0;
         live.activity = failed ? "error" : "done";
         if (failed) {
-          setBubble("呜哇遇到一点小状况，我陪主人一起排查！", "poke", 6500);
+          setBubble("呜哇遇到一点小状况，我拿放大镜陪你一起排查！", "sulk", 6500);
         } else {
           const summary = live.turnTools
             ? `搞定啦！用了 ${secs}s 跑了 ${live.turnTools} 个工具，快摸头奖励我 ✨`
@@ -978,13 +805,13 @@ export function apply(ctx, config = {}) {
           const now = Date.now();
           const sig = readMergedPanelSignal();
           const bubble = live.bubbleUntil > now ? live.bubble : "";
-          const pose = live.bubbleUntil > now ? live.pose : st.sulking ? "poke" : "idle";
+          const pose = live.bubbleUntil > now ? live.pose : st.sulking ? "sulk" : "idle";
           const contextPct =
             live.contextWindow > 0 && live.lastTokens > 0
               ? Math.min(100, Math.round((100 * live.lastTokens) / live.contextWindow))
               : null;
           sendJson(res, 200, {
-            state: st,
+            state: { ...st, levelTitle: getLevelTitle(st.level) },
             live: {
               activity: live.activity,
               pose,
@@ -999,6 +826,136 @@ export function apply(ctx, config = {}) {
             },
             t: now,
           });
+        },
+      }),
+      // ---- v6.0 Music, Live Context, Actions, Gacha, Check-In & Achievements ----
+      ctx.webServer.register({
+        kind: "exact",
+        path: "/gemini-pet/api/live-context",
+        handler: (req, res) => {
+          const u = new URL(req.url || "/gemini-pet/api/live-context", "http://127.0.0.1");
+          const noSensor = u.searchParams.get("nosensor") === "1";
+          const lctx = readLiveContext({ ensureSensor: !noSensor, aiStatus: live.activity || "idle" });
+          sendJson(res, 200, lctx);
+        },
+      }),
+      ctx.webServer.register({
+        kind: "exact",
+        path: "/gemini-pet/api/music/list",
+        handler: (_req, res) => {
+          sendJson(res, 200, scanMusicLibrary());
+        },
+      }),
+      ctx.webServer.register({
+        kind: "exact",
+        path: "/gemini-pet/api/music/folders",
+        handler: async (req, res) => {
+          if (req.method !== "POST") return sendJson(res, 405, { error: "POST only" });
+          const body = await readBody(req, res);
+          if (body === null) return;
+          const r = updateMusicFolders(body.action, body.folderPath);
+          const lib = scanMusicLibrary(r.folders);
+          sendJson(res, 200, { ...r, tracks: lib.tracks });
+        },
+      }),
+      ctx.webServer.register({
+        kind: "exact",
+        path: "/gemini-pet/api/music/stream",
+        handler: (req, res) => {
+          const u = new URL(req.url || "/gemini-pet/api/music/stream", "http://127.0.0.1");
+          const trackId = u.searchParams.get("id") || "";
+          const resolved = resolveTrackPath(trackId);
+          if (!resolved.ok || !resolved.filePath) {
+            return sendJson(res, 403, { error: resolved.error || "Forbidden track" });
+          }
+          const total = resolved.size;
+          const rangeHdr = String(req.headers?.range || "");
+          if (rangeHdr.startsWith("bytes=")) {
+            const parts = rangeHdr.replace(/bytes=/, "").split("-");
+            const start = Math.max(0, parseInt(parts[0], 10) || 0);
+            const end = Math.min(total - 1, parts[1] ? parseInt(parts[1], 10) : total - 1);
+            if (start > end || start >= total) {
+              res.writeHead(416, { "content-range": `bytes */${total}` });
+              return res.end();
+            }
+            const chunkSize = end - start + 1;
+            res.writeHead(206, {
+              "content-type": resolved.mime,
+              "content-length": chunkSize,
+              "content-range": `bytes ${start}-${end}/${total}`,
+              "accept-ranges": "bytes",
+              "cache-control": "no-store",
+            });
+            const stream = fs.createReadStream(resolved.filePath, { start, end });
+            stream.on("data", (ch) => res.write(ch));
+            stream.on("end", () => res.end());
+            stream.on("error", () => res.end());
+            return;
+          }
+          res.writeHead(200, {
+            "content-type": resolved.mime,
+            "content-length": total,
+            "accept-ranges": "bytes",
+            "cache-control": "no-store",
+          });
+          const stream = fs.createReadStream(resolved.filePath);
+          stream.on("data", (ch) => res.write(ch));
+          stream.on("end", () => res.end());
+          stream.on("error", () => res.end());
+        },
+      }),
+      ctx.webServer.register({
+        kind: "exact",
+        path: "/gemini-pet/api/music/control",
+        handler: async (req, res) => {
+          if (req.method !== "POST") return sendJson(res, 405, { error: "POST only" });
+          const body = await readBody(req, res);
+          if (body === null) return;
+          if (body.action && ["prev", "playpause", "next", "stop"].includes(body.action)) {
+            return sendJson(res, 200, sendSystemMediaControl(body.action));
+          }
+          return sendJson(res, 200, sendJukeboxCommand(body));
+        },
+      }),
+      ctx.webServer.register({
+        kind: "exact",
+        path: "/gemini-pet/api/action",
+        handler: async (req, res) => {
+          if (req.method !== "POST") return sendJson(res, 405, { error: "POST only" });
+          const body = await readBody(req, res);
+          if (body === null) return;
+          const pose = POSES.includes(body.pose) ? body.pose : "cheer";
+          const cur = readState();
+          cur.stats.actionsPlayed = (cur.stats.actionsPlayed || 0) + 1;
+          const saved = writeState(cur, false);
+          if (body.line) setBubble(body.line, pose, 3600);
+          return sendJson(res, 200, { ok: true, pose, state: { ...saved, levelTitle: getLevelTitle(saved.level) } });
+        },
+      }),
+      ctx.webServer.register({
+        kind: "exact",
+        path: "/gemini-pet/api/gacha",
+        handler: async (req, res) => {
+          if (req.method !== "POST") return sendJson(res, 405, { error: "POST only" });
+          return sendJson(res, 200, pullGacha());
+        },
+      }),
+      ctx.webServer.register({
+        kind: "exact",
+        path: "/gemini-pet/api/checkin",
+        handler: async (req, res) => {
+          if (req.method !== "POST") return sendJson(res, 405, { error: "POST only" });
+          return sendJson(res, 200, claimDailyCheckIn());
+        },
+      }),
+      ctx.webServer.register({
+        kind: "exact",
+        path: "/gemini-pet/api/achievement",
+        handler: async (req, res) => {
+          if (req.method !== "POST") return sendJson(res, 405, { error: "POST only" });
+          const body = await readBody(req, res);
+          if (body === null) return;
+          return sendJson(res, 200, claimAchievement(body.id));
         },
       }),
       ctx.webServer.register({

@@ -1,0 +1,145 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+
+const tmpData = fs.mkdtempSync(path.join(os.tmpdir(), "sgp-dsh-data-"));
+const tmpMusic = fs.mkdtempSync(path.join(os.tmpdir(), "sgp-dsh-music-"));
+process.env.GEMINI_PET_DATA_DIR = tmpData;
+
+const sampleMp3 = Buffer.from("ID30123456789ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789");
+fs.writeFileSync(path.join(tmpMusic, "night_relax.mp3"), sampleMp3);
+fs.writeFileSync(
+  path.join(tmpData, "pet_state.json"),
+  JSON.stringify({
+    schemaVersion: 3,
+    level: 12,
+    coins: 999,
+    unlockedOutfits: ["classic", "foxmask"],
+    music: { folders: [tmpMusic] },
+    stats: { pats: 20, feeds: 5, pokes: 2, jobsDone: 3, coinsEarned: 1500 },
+  }),
+  "utf8"
+);
+
+const dshMod = await import("../dsh/index.mjs");
+
+function createMockCtx() {
+  const routes = [];
+  const ctx = {
+    on: () => () => {},
+    effect: (fn) => fn(),
+    commands: { register: () => () => {} },
+    tools: { register: () => () => {} },
+    skills: { register: () => () => {} },
+    webServer: {
+      register: (r) => {
+        routes.push(r);
+        return () => {};
+      },
+    },
+  };
+  dshMod.apply(ctx, { enabled: true });
+  return routes;
+}
+
+async function invokeRoute(routes, urlPath, method = "GET", headers = {}, bodyObj = null) {
+  const pathname = urlPath.split("?")[0];
+  const r = routes.find((x) => (x.kind === "exact" ? x.path === pathname : pathname.startsWith(x.path)));
+  assert.ok(r, `Route not registered: ${pathname}`);
+
+  const rawBody = bodyObj ? Buffer.from(JSON.stringify(bodyObj), "utf8") : Buffer.alloc(0);
+  const req = {
+    method,
+    url: urlPath,
+    headers,
+    [Symbol.asyncIterator]: async function* () {
+      if (rawBody.length) yield rawBody;
+    },
+  };
+
+  let statusCode = 200;
+  const resHeaders = {};
+  const chunks = [];
+  let resolveDone;
+  const done = new Promise((res) => (resolveDone = res));
+  const res = {
+    writeHead(code, hdrs = {}) {
+      statusCode = code;
+      Object.assign(resHeaders, hdrs);
+    },
+    setHeader(k, v) {
+      resHeaders[k.toLowerCase()] = v;
+    },
+    write(chunk) {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+    },
+    end(chunk) {
+      if (chunk) chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(String(chunk)));
+      resolveDone();
+    },
+    on() {},
+    once() {},
+    emit() {},
+  };
+
+  const ret = r.handler(req, res);
+  if (ret && typeof ret.then === "function") await ret;
+  await done;
+  return { statusCode, headers: resHeaders, body: Buffer.concat(chunks) };
+}
+
+test("DSH host v6 serves music list, Range 206 streaming, 403 on path traversal, live-context, gacha, and checkin", async () => {
+  const routes = createMockCtx();
+
+  const listRes = await invokeRoute(routes, "/gemini-pet/api/music/list", "GET");
+  assert.equal(listRes.statusCode, 200);
+  const lib = JSON.parse(listRes.body.toString("utf8"));
+  assert.equal(lib.tracks.length, 1);
+  const trackId = lib.tracks[0].id;
+
+  // Range 206 test
+  const streamRes = await invokeRoute(routes, `/gemini-pet/api/music/stream?id=${trackId}`, "GET", { range: "bytes=0-15" });
+  assert.equal(streamRes.statusCode, 206);
+  assert.equal(streamRes.body.length, 16);
+  assert.equal(streamRes.body.toString("utf8"), sampleMp3.subarray(0, 16).toString("utf8"));
+
+  // Path traversal 403 test
+  const badRes = await invokeRoute(routes, "/gemini-pet/api/music/stream?id=../../etc/passwd", "GET");
+  assert.equal(badRes.statusCode, 403);
+
+  // Live context + dsh-live (no undefined title)
+  const lcRes = await invokeRoute(routes, "/gemini-pet/api/live-context?nosensor=1", "GET");
+  assert.equal(lcRes.statusCode, 200);
+  const lc = JSON.parse(lcRes.body.toString("utf8"));
+  assert.equal(typeof lc.musicPlaying, "boolean");
+
+  const dshLiveRes = await invokeRoute(routes, "/gemini-pet/api/dsh-live", "GET");
+  assert.equal(dshLiveRes.statusCode, 200);
+  const dl = JSON.parse(dshLiveRes.body.toString("utf8"));
+  assert.equal(dl.state.level, 12);
+  assert.ok(dl.state.levelTitle && !dl.state.levelTitle.includes("undefined"));
+
+  // Gacha & Check-in
+  const gRes = await invokeRoute(routes, "/gemini-pet/api/gacha", "POST", {}, {});
+  assert.equal(JSON.parse(gRes.body.toString("utf8")).ok, true);
+  const cRes = await invokeRoute(routes, "/gemini-pet/api/checkin", "POST", {}, {});
+  assert.equal(JSON.parse(cRes.body.toString("utf8")).ok, true);
+});
+
+test("dsh/client.js parses cleanly and declares ASSET_VER 600 and persistent postMessage audio bridge", () => {
+  const clientPath = path.resolve("e:/gemini ai/协作/starlight-gemini-pet-plugin/dsh/client.js");
+  execFileSync(process.execPath, ["--check", clientPath]);
+  const src = fs.readFileSync(clientPath, "utf8");
+  assert.ok(src.includes('ASSET_VER = "600"'), "ASSET_VER should be 600");
+  assert.ok(src.includes("sgp:music-cmd"), "Missing sgp:music-cmd listener");
+  assert.ok(src.includes("sgp:music-state"), "Missing sgp:music-state broadcaster");
+});
+
+test.after(() => {
+  for (const d of [tmpData, tmpMusic]) {
+    try { fs.rmSync(d, { recursive: true, force: true }); } catch (_) {}
+  }
+});
