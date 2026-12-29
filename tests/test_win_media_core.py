@@ -148,6 +148,79 @@ class TestWinMediaCore(unittest.TestCase):
         self.assertNotIn("self.win_x = max(vx, min(vx + vw - self.win_width(), int(round(self.base_x + self.music_step_offset))))", fp_src,
                          "Side-step must not fight Win32 window position; animate smoothly inside canvas/transform instead!")
 
+    def test_anchor_position_math_and_corrupted_offset_sanitization(self):
+        self.assertTrue(hasattr(wmc, "compute_anchor_position"), "Missing compute_anchor_position helper")
+        self.assertTrue(hasattr(wmc, "classify_drag_result"), "Missing classify_drag_result helper")
+        ag_rect = (545, 121, 3102, 1975)  # Real 4K 1.5x Antigravity window
+        dpi = 1.5
+        vbounds = (0, 0, 3840, 2160)
+        size = 420
+        win_w = int(size * 1.24)
+        bubble_hr = int(112 * dpi)
+        win_h = size + bubble_hr + 14
+        sprite_bottom_y = win_h - 10
+
+        # 1. Corrupted brOffsetY=772 must be sanitized back to default bottom-right corner!
+        corrupted_fl = {"brOffsetX": 4.67, "brOffsetY": 772, "composerOffsetX": 649.67, "composerOffsetY": 168.67}
+        bx, by = wmc.compute_anchor_position("corner_br", ag_rect, dpi, win_w, win_h, size, sprite_bottom_y, corrupted_fl, vbounds)
+        feet_y = by + sprite_bottom_y
+        # Feet must sit neatly near bottom of Antigravity window (ab=1975), NOT 1158px up!
+        self.assertGreaterEqual(feet_y, 1975 - 60)
+        self.assertLessEqual(feet_y, 1975 + 10)
+        # Right edge of sprite must sit neatly inside ar=3102
+        sprite_right = bx + (win_w - size) / 2.0 + size
+        self.assertGreaterEqual(sprite_right, 3102 - 60)
+        self.assertLessEqual(sprite_right, 3102 + 10)
+
+        # 2. Corrupted composerOffsetX=649.67 must be sanitized back near the chat input composer column!
+        cx, cy = wmc.compute_anchor_position("composer_top", ag_rect, dpi, win_w, win_h, size, sprite_bottom_y, corrupted_fl, vbounds)
+        sprite_center_x = cx + win_w / 2.0
+        ag_center_x = (ag_rect[0] + ag_rect[2]) / 2.0
+        self.assertLess(abs(sprite_center_x - (ag_center_x + 60 * dpi)), 120)
+        comp_feet_y = cy + sprite_bottom_y
+        # Feet must perch right above the chat composer box (~128-175 logical px above bottom)
+        self.assertGreaterEqual(comp_feet_y, 1975 - 280 * dpi)
+        self.assertLessEqual(comp_feet_y, 1975 - 90 * dpi)
+
+        # 3. Dragging far away from corner_br must switch to 'free' WITHOUT corrupting brOffsetY!
+        res = wmc.classify_drag_result("corner_br", ag_rect, dpi, win_w, win_h, size, sprite_bottom_y, 2600, 300)
+        self.assertEqual(res["anchor"], "free")
+        self.assertNotIn("brOffsetY", res)
+        self.assertEqual(res["freeX"], 2600)
+        self.assertEqual(res["freeY"], 300)
+
+        # 4. Small local nudge near composer_top keeps composer_top and saves fine-tuned offset
+        res_small = wmc.classify_drag_result("composer_top", ag_rect, dpi, win_w, win_h, size, sprite_bottom_y, cx + 30, cy - 15)
+        self.assertEqual(res_small["anchor"], "composer_top")
+        self.assertIn("composerOffsetX", res_small)
+        self.assertIn("composerOffsetY", res_small)
+
+    def test_ambient_wav_generator_and_local_track_scanner(self):
+        self.assertTrue(hasattr(wmc, "scan_local_music_tracks"), "Missing scan_local_music_tracks helper")
+        self.assertTrue(hasattr(wmc, "ensure_ambient_wav"), "Missing ensure_ambient_wav helper")
+        with tempfile.TemporaryDirectory() as td:
+            m_dir = os.path.join(td, "music")
+            os.makedirs(m_dir)
+            sample_mp3 = os.path.join(m_dir, "Starlight Theme.mp3")
+            with open(sample_mp3, "wb") as f:
+                f.write(b"ID3mock")
+            tracks = wmc.scan_local_music_tracks([m_dir])
+            self.assertEqual(len(tracks), 1)
+            self.assertEqual(tracks[0]["name"], "Starlight Theme")
+            self.assertEqual(os.path.abspath(tracks[0]["filePath"]), os.path.abspath(sample_mp3))
+
+            for preset in ("starlight_box", "soft_rain", "warm_fire"):
+                wav_path = wmc.ensure_ambient_wav(td, preset)
+                self.assertTrue(os.path.isfile(wav_path), f"Missing generated ambient wav for {preset}")
+                self.assertGreater(os.path.getsize(wav_path), 10000)
+
+    def test_floating_pet_has_hover_music_dock_and_anchor_helpers(self):
+        fp_path = os.path.join(os.path.dirname(__file__), "..", "bin", "floating-pet.pyw")
+        with open(fp_path, "r", encoding="utf-8") as f:
+            fp_src = f.read()
+        for sym in ("compute_anchor_position", "classify_drag_result", "_hit_test_music_dock", "open_music_switcher_menu", "smart_music_action"):
+            self.assertIn(sym, fp_src, f"floating-pet.pyw missing {sym}")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -1,0 +1,11 @@
+{
+  "starlight-gemini-pet-auto-restore": {
+    "SessionStart": [
+      {
+        "type": "command",
+        "command": "node ./bin/auto-restore-pet.mjs",
+        "timeout": 5
+      }
+    ]
+  }
+}

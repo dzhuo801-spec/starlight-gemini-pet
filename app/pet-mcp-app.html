@@ -1354,8 +1354,8 @@ container holding the app. Specify either width or maxWidth, and either height o
     const STORAGE_KEY = "agy_starlight_gemini_pet_v3_global";
     const defaultFloating = () => ({
       enabled: true, anchor: "corner_br", size: 175, alpha: 1.0,
-      followAntigravity: true, brOffsetX: 8, brOffsetY: 8,
-      composerOffsetX: 96, composerOffsetY: 124, freeX: null, freeY: null
+      followAntigravity: true, brOffsetX: 12, brOffsetY: 10,
+      composerOffsetX: 60, composerOffsetY: 128, freeX: null, freeY: null
     });
     const defaultState = () => ({
       schemaVersion: 4,
@@ -1878,8 +1878,8 @@ container holding the app. Specify either width or maxWidth, and either height o
       document.getElementById("valFloatSize").textContent = `${fl.size || 175}px`;
       document.getElementById("lblOffX").textContent = isComp ? "↔ 输入框左右" : "↔ 距右边距";
       document.getElementById("lblOffY").textContent = isComp ? "↕ 输入框高度" : "↕ 距底高度";
-      const ox = Math.round(isComp ? (fl.composerOffsetX ?? 96) : (fl.brOffsetX ?? 8));
-      const oy = Math.round(isComp ? (fl.composerOffsetY ?? 124) : (fl.brOffsetY ?? 8));
+      const ox = Math.round(isComp ? (fl.composerOffsetX ?? 60) : (fl.brOffsetX ?? 12));
+      const oy = Math.round(isComp ? (fl.composerOffsetY ?? 128) : (fl.brOffsetY ?? 10));
       const slX = document.getElementById("slOffX");
       slX.min = isComp ? "-320" : "-40";
       slX.max = isComp ? "320" : "240";
@@ -2620,12 +2620,26 @@ container holding the app. Specify either width or maxWidth, and either height o
     async function switchFloatingAnchor(anchor, enabled = true) {
       const fl = state.floating || (state.floating = defaultFloating());
       fl.enabled = enabled;
-      if (anchor) fl.anchor = anchor;
+      if (anchor) {
+        fl.anchor = anchor;
+        if (anchor === "corner_br") { fl.brOffsetX = 12; fl.brOffsetY = 10; }
+        if (anchor === "composer_top") { fl.composerOffsetX = 60; fl.composerOffsetY = 128; }
+      }
       stampField("floating");
       syncLayoutSliders();
       saveState(true);
       if (mcpHost && mcpHost.launchFloatingPet) {
-        const res = await mcpHost.launchFloatingPet({ enabled, anchor: fl.anchor, size: fl.size, alpha: fl.alpha, followAntigravity: fl.followAntigravity });
+        const res = await mcpHost.launchFloatingPet({
+          enabled,
+          anchor: fl.anchor,
+          size: fl.size,
+          alpha: fl.alpha,
+          followAntigravity: fl.followAntigravity,
+          brOffsetX: fl.brOffsetX,
+          brOffsetY: fl.brOffsetY,
+          composerOffsetX: fl.composerOffsetX,
+          composerOffsetY: fl.composerOffsetY,
+        });
         if (res?.ok) {
           sfx.sparkle();
           say(enabled ? (res.message || "悬浮挂件位置已切换 ✨") : "已隐藏悬浮挂件，当前对话内嵌面板继续保留 ✨ 想重新唤出随时点「📍 窗口右下角」或「💬 输入框上方」！", 4600);

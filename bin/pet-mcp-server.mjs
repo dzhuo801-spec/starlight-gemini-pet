@@ -44,6 +44,7 @@ import {
   sendJukeboxCommand,
   replaceOldFloatingPetIfNeeded,
 } from "./music-service.mjs";
+import { ensureFloatingPetRestored } from "./auto-restore-pet.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const PLUGIN_ROOT = path.resolve(__dirname, "..");
@@ -70,7 +71,17 @@ function controlFloatingDesktopPet(opts = {}) {
   const nextFl = { ...cur.floating };
   if (typeof opts.enabled === "boolean") nextFl.enabled = opts.enabled;
   else nextFl.enabled = true;
-  if (opts.anchor && ["corner_br", "composer_top", "free"].includes(opts.anchor)) nextFl.anchor = opts.anchor;
+  if (opts.anchor && ["corner_br", "composer_top", "free"].includes(opts.anchor)) {
+    nextFl.anchor = opts.anchor;
+    if (opts.anchor === "corner_br" && (opts.resetOffsets || typeof nextFl.brOffsetY !== "number" || nextFl.brOffsetY > 220 || nextFl.brOffsetY < -20 || typeof nextFl.brOffsetX !== "number" || nextFl.brOffsetX > 220 || nextFl.brOffsetX < -40)) {
+      nextFl.brOffsetX = 12;
+      nextFl.brOffsetY = 10;
+    }
+    if (opts.anchor === "composer_top" && (opts.resetOffsets || typeof nextFl.composerOffsetX !== "number" || Math.abs(nextFl.composerOffsetX) > 280 || typeof nextFl.composerOffsetY !== "number" || nextFl.composerOffsetY < 60 || nextFl.composerOffsetY > 260)) {
+      nextFl.composerOffsetX = 60;
+      nextFl.composerOffsetY = 128;
+    }
+  }
   if (typeof opts.size === "number") nextFl.size = opts.size;
   if (typeof opts.alpha === "number") nextFl.alpha = opts.alpha;
   if (typeof opts.followAntigravity === "boolean") nextFl.followAntigravity = opts.followAntigravity;
@@ -395,6 +406,10 @@ async function handleRequest(req) {
   const { id, method, params } = req;
   try {
     if (method === "initialize") {
+      // Automatically restore Gemini-chan in her exact last state whenever Antigravity opens!
+      try {
+        ensureFloatingPetRestored({ targetVersion: TARGET_VERSION });
+      } catch (_) {}
       return send({
         jsonrpc: "2.0",
         id,
@@ -464,10 +479,10 @@ async function handleRequest(req) {
       const args = params?.arguments || {};
 
       if (toolName === "open_pet" || toolName === "open_pet_inline") {
-        // Silently hot-swap any outdated <6.0 floating pet if user had floating enabled
+        // Restore or hot-swap floating pet automatically if user had it enabled
         const st = readState();
-        if (st.floating?.enabled !== false && replaceOldFloatingPetIfNeeded(TARGET_VERSION)) {
-          controlFloatingDesktopPet({ enabled: true, anchor: st.floating?.anchor || "corner_br" });
+        if (st.floating?.enabled !== false) {
+          ensureFloatingPetRestored({ targetVersion: TARGET_VERSION });
         }
         return send({
           jsonrpc: "2.0",

@@ -13,15 +13,18 @@ Capabilities (stock Python 3.12 + Windows built-in DLLs only):
 """
 import ctypes
 import ctypes.wintypes as wt
+import hashlib
 import json
 import math
 import os
 import random
 import re
+import struct
 import subprocess
 import sys
 import threading
 import time
+import wave
 
 IS_WIN = sys.platform == "win32"
 CREATE_NO_WINDOW = 0x08000000 if IS_WIN else 0
@@ -99,6 +102,234 @@ def advance_music_phase(phase: float, smooth_bpm: float, target_bpm: float, dt: 
     if next_phase > 1e6:
         next_phase %= (math.pi * 8.0)
     return next_phase, next_bpm
+
+
+ANCHOR_DEFAULTS = {
+    "brOffsetX": 12.0,
+    "brOffsetY": 10.0,
+    "composerOffsetX": 60.0,
+    "composerOffsetY": 128.0,
+}
+BR_OFFSET_X_RANGE = (-40.0, 220.0)
+BR_OFFSET_Y_RANGE = (-20.0, 220.0)
+COMP_OFFSET_X_RANGE = (-280.0, 280.0)
+COMP_OFFSET_Y_RANGE = (60.0, 260.0)
+
+
+def _valid_offset(val, lo: float, hi: float, default: float) -> float:
+    try:
+        v = float(val)
+    except Exception:
+        return default
+    if not math.isfinite(v) or v < lo or v > hi:
+        return default
+    return v
+
+
+def compute_anchor_position(
+    anchor: str,
+    ag_rect,
+    dpi_scale: float,
+    win_w: int,
+    win_h: int,
+    sprite_size: int,
+    sprite_bottom_y: int,
+    fl: dict,
+    virtual_bounds,
+):
+    """Compute exact physical (nx, ny) for corner_br / composer_top / free, sanitizing corrupted offsets."""
+    fl = fl if isinstance(fl, dict) else {}
+    vx, vy, vw, vh = virtual_bounds
+    sc = max(0.75, min(3.0, float(dpi_scale or 1.0)))
+
+    if anchor == "corner_br":
+        ox = _valid_offset(fl.get("brOffsetX"), BR_OFFSET_X_RANGE[0], BR_OFFSET_X_RANGE[1], ANCHOR_DEFAULTS["brOffsetX"])
+        oy = _valid_offset(fl.get("brOffsetY"), BR_OFFSET_Y_RANGE[0], BR_OFFSET_Y_RANGE[1], ANCHOR_DEFAULTS["brOffsetY"])
+        if ag_rect is not None:
+            al, at, ar, ab = ag_rect
+            pad_r = (win_w - sprite_size) / 2.0
+            nx = int(round(ar - sprite_size - pad_r - ox * sc))
+            ny = int(round(ab - sprite_bottom_y - oy * sc))
+        else:
+            nx = int(vx + vw - win_w - 24)
+            ny = int(vy + vh - win_h - 56)
+    elif anchor == "composer_top":
+        ox = _valid_offset(fl.get("composerOffsetX"), COMP_OFFSET_X_RANGE[0], COMP_OFFSET_X_RANGE[1], ANCHOR_DEFAULTS["composerOffsetX"])
+        oy = _valid_offset(fl.get("composerOffsetY"), COMP_OFFSET_Y_RANGE[0], COMP_OFFSET_Y_RANGE[1], ANCHOR_DEFAULTS["composerOffsetY"])
+        if ag_rect is not None:
+            al, at, ar, ab = ag_rect
+            center_x = (al + ar) / 2.0
+            nx = int(round(center_x + ox * sc - win_w / 2.0))
+            ny = int(round(ab - oy * sc - sprite_bottom_y))
+        else:
+            nx = int(vx + vw / 2 - win_w / 2)
+            ny = int(vy + vh - win_h - 180)
+    else:
+        fx = fl.get("freeX")
+        fy = fl.get("freeY")
+        if fx is None or fy is None:
+            nx = int(vx + vw - win_w - 28)
+            ny = int(vy + vh - win_h - 56)
+        else:
+            nx, ny = int(fx), int(fy)
+
+    nx = max(int(vx), min(int(vx + vw - win_w), nx))
+    ny = max(int(vy), min(int(vy + vh - win_h), ny))
+    return nx, ny
+
+
+def classify_drag_result(
+    anchor: str,
+    ag_rect,
+    dpi_scale: float,
+    win_w: int,
+    win_h: int,
+    sprite_size: int,
+    sprite_bottom_y: int,
+    win_x: int,
+    win_y: int,
+) -> dict:
+    """Persist small local drag tweaks on corner_br/composer_top, or promote far drags to 'free' without corrupting presets!"""
+    sc = max(0.75, min(3.0, float(dpi_scale or 1.0)))
+    if anchor == "corner_br" and ag_rect is not None:
+        al, at, ar, ab = ag_rect
+        pad_r = (win_w - sprite_size) / 2.0
+        ox = round((ar - sprite_size - pad_r - win_x) / sc, 2)
+        oy = round((ab - sprite_bottom_y - win_y) / sc, 2)
+        if BR_OFFSET_X_RANGE[0] <= ox <= BR_OFFSET_X_RANGE[1] and BR_OFFSET_Y_RANGE[0] <= oy <= BR_OFFSET_Y_RANGE[1]:
+            return {"anchor": "corner_br", "brOffsetX": ox, "brOffsetY": oy}
+        return {"anchor": "free", "freeX": int(win_x), "freeY": int(win_y)}
+    if anchor == "composer_top" and ag_rect is not None:
+        al, at, ar, ab = ag_rect
+        center_x = (al + ar) / 2.0
+        ox = round((win_x + win_w / 2.0 - center_x) / sc, 2)
+        oy = round((ab - sprite_bottom_y - win_y) / sc, 2)
+        if COMP_OFFSET_X_RANGE[0] <= ox <= COMP_OFFSET_X_RANGE[1] and COMP_OFFSET_Y_RANGE[0] <= oy <= COMP_OFFSET_Y_RANGE[1]:
+            return {"anchor": "composer_top", "composerOffsetX": ox, "composerOffsetY": oy}
+        return {"anchor": "free", "freeX": int(win_x), "freeY": int(win_y)}
+    return {"anchor": "free", "freeX": int(win_x), "freeY": int(win_y)}
+
+
+AUDIO_EXTS = {".mp3", ".wav", ".flac", ".m4a", ".aac", ".ogg", ".opus"}
+
+
+def scan_local_music_tracks(folders, max_tracks: int = 120) -> list:
+    """Scan authorized local music folders into deterministic track entries for the floating pet switcher."""
+    if not folders:
+        default_dir = os.path.join(os.path.expanduser("~"), "Music")
+        folders = [default_dir] if os.path.isdir(default_dir) else []
+    tracks = []
+    seen = set()
+    for raw in folders:
+        if not isinstance(raw, str) or not raw.strip():
+            continue
+        root = os.path.realpath(os.path.abspath(raw.strip()))
+        if not os.path.isdir(root):
+            continue
+        base_depth = root.rstrip(os.sep).count(os.sep)
+        for cur, dirs, files in os.walk(root):
+            dirs[:] = [d for d in dirs if not d.startswith(".")]
+            if cur.rstrip(os.sep).count(os.sep) - base_depth >= 4:
+                dirs[:] = []
+            for fn in files:
+                if len(tracks) >= max_tracks:
+                    break
+                if fn.startswith("."):
+                    continue
+                ext = os.path.splitext(fn)[1].lower()
+                if ext not in AUDIO_EXTS:
+                    continue
+                full = os.path.realpath(os.path.join(cur, fn))
+                low = full.lower()
+                if low in seen:
+                    continue
+                seen.add(low)
+                tid = hashlib.sha256(low.encode("utf-8")).hexdigest()[:16]
+                tracks.append({
+                    "id": tid,
+                    "name": os.path.splitext(fn)[0],
+                    "fileName": fn,
+                    "filePath": full,
+                    "folder": root,
+                })
+            if len(tracks) >= max_tracks:
+                break
+    tracks.sort(key=lambda x: x["name"].lower())
+    return tracks
+
+
+def ensure_ambient_wav(data_dir: str, preset: str) -> str:
+    """Synthesize and cache a seamless relaxing ambient WAV loop using stock Python (zero dependencies)."""
+    preset = str(preset or "starlight_box")
+    if preset not in ("starlight_box", "soft_rain", "warm_fire"):
+        preset = "starlight_box"
+    cache_dir = os.path.join(data_dir, "ambient_cache")
+    os.makedirs(cache_dir, exist_ok=True)
+    wav_path = os.path.join(cache_dir, f"{preset}_v1.wav")
+    if os.path.isfile(wav_path) and os.path.getsize(wav_path) > 10000:
+        return wav_path
+
+    sr = 22050
+    dur = 8.0
+    n_samples = int(sr * dur)
+    samples = [0.0] * n_samples
+    rng = random.Random(42 if preset == "soft_rain" else 99)
+
+    if preset == "starlight_box":
+        notes = [523.25, 659.25, 783.99, 1046.50, 987.77, 783.99, 659.25, 587.33,
+                 523.25, 659.25, 880.00, 783.99, 659.25, 587.33, 523.25, 659.25]
+        step = dur / len(notes)
+        for idx, freq in enumerate(notes):
+            start_i = int(idx * step * sr)
+            note_len = int(min(1.6, step * 2.4) * sr)
+            for k in range(note_len):
+                pos = (start_i + k) % n_samples
+                t = k / sr
+                env = min(1.0, t / 0.012) * math.exp(-t * 3.1)
+                val = (
+                    0.55 * math.sin(2.0 * math.pi * freq * t)
+                    + 0.22 * math.sin(2.0 * math.pi * freq * 2.0 * t) * math.exp(-t * 2.0)
+                    + 0.08 * math.sin(2.0 * math.pi * freq * 0.5 * t)
+                )
+                samples[pos] += val * env * 0.26
+    elif preset == "soft_rain":
+        # Gentle filtered pink-ish rain patter with soft amplitude swell
+        b0 = b1 = b2 = 0.0
+        for i in range(n_samples):
+            w = rng.uniform(-1.0, 1.0)
+            b0 = 0.996 * b0 + w * 0.055
+            b1 = 0.960 * b1 + w * 0.095
+            b2 = 0.800 * b2 + w * 0.110
+            swell = 0.82 + 0.18 * math.sin(2.0 * math.pi * i / n_samples)
+            samples[i] = (b0 + b1 * 0.65 + b2 * 0.35) * swell * 0.42
+    else:
+        # Warm fireplace rumble + gentle crackles
+        lp = 0.0
+        for i in range(n_samples):
+            w = rng.uniform(-1.0, 1.0)
+            lp = 0.985 * lp + w * 0.09
+            crackle = rng.uniform(-0.35, 0.35) if rng.random() < 0.0012 else 0.0
+            hum = 0.06 * math.sin(2.0 * math.pi * 62.0 * i / sr)
+            samples[i] = (lp * 1.45 + hum + crackle) * 0.45
+
+    # Crossfade loop seam gently over 0.12s
+    fade_n = int(0.12 * sr)
+    for i in range(fade_n):
+        a = i / fade_n
+        samples[i] = samples[i] * a + samples[n_samples - fade_n + i] * (1.0 - a)
+
+    tmp_path = wav_path + ".tmp"
+    with wave.open(tmp_path, "wb") as wf:
+        wf.setnchannels(1)
+        wf.setsampwidth(2)
+        wf.setframerate(sr)
+        frames = bytearray()
+        for s in samples:
+            v = max(-32000, min(32000, int(s * 32767.0)))
+            frames.extend(struct.pack("<h", v))
+        wf.writeframes(bytes(frames))
+    os.replace(tmp_path, wav_path)
+    return wav_path
 
 CODING_PROCS = {
     "antigravity.exe", "dsh.exe", "deepseek-harness.exe", "code.exe", "code - insiders.exe",

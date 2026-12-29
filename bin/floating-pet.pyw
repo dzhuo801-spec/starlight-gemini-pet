@@ -24,6 +24,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+from tkinter import filedialog
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -41,13 +42,29 @@ if sys.platform == "win32":
 PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
-    from win_media_core import MediaSensorService, send_media_key, MUSIC_DANCE_ROUTINES, pick_next_music_dance, advance_music_phase
+    from win_media_core import (
+        MediaSensorService,
+        send_media_key,
+        MUSIC_DANCE_ROUTINES,
+        pick_next_music_dance,
+        advance_music_phase,
+        ANCHOR_DEFAULTS,
+        compute_anchor_position,
+        classify_drag_result,
+        scan_local_music_tracks,
+        ensure_ambient_wav,
+    )
 except Exception:
     MediaSensorService = None
     send_media_key = None
     MUSIC_DANCE_ROUTINES = [{"id": "head_nod", "name": "🎧 踩点轻点头", "pose": "music", "tier": "groove", "fx": ["♪", "♫"]}]
     pick_next_music_dance = lambda *a, **k: MUSIC_DANCE_ROUTINES[0]
     advance_music_phase = lambda ph, sb, tb, dt: (ph + dt * (108.0 / 60.0) * math.pi * 2.0, 108.0)
+    ANCHOR_DEFAULTS = {"brOffsetX": 12.0, "brOffsetY": 10.0, "composerOffsetX": 60.0, "composerOffsetY": 128.0}
+    compute_anchor_position = None
+    classify_drag_result = None
+    scan_local_music_tracks = lambda *a, **k: []
+    ensure_ambient_wav = None
 
 FLOATING_PET_VERSION = "6.0.0"
 SPRITE_DIR = os.path.join(PLUGIN_ROOT, "assets", "sprites")
@@ -292,10 +309,10 @@ DEFAULT_FLOATING = {
     "size": 175,
     "alpha": 1.0,
     "followAntigravity": True,
-    "brOffsetX": 8,            # logical px from Antigravity right edge
-    "brOffsetY": 8,            # logical px from Antigravity bottom edge
-    "composerOffsetX": 96,     # logical px right of Antigravity window center (aligns to chat column!)
-    "composerOffsetY": 124,    # logical px above Antigravity bottom edge (perches right above input box!)
+    "brOffsetX": 12,           # logical px from Antigravity right edge
+    "brOffsetY": 10,           # logical px from Antigravity bottom edge
+    "composerOffsetX": 60,     # logical px right of Antigravity window center (aligns cleanly to chat input!)
+    "composerOffsetY": 128,    # logical px above Antigravity bottom edge (feet rest right above input box!)
     "freeX": None,
     "freeY": None,
 }
@@ -1035,7 +1052,7 @@ class Win32GdipLayeredRenderer:
     def render(self, hwnd, win_x, win_y, w, h, sprite_path, outfit_path, size, cx, sy,
                jump_y=0.0, rot_deg=0.0, scale_x=1.0, scale_y=1.0, facing=1.0,
                is_pixel=False, is_sleep=False, bubble_text="", bubble_bottom=94,
-               particles=None, master_alpha=1.0):
+               particles=None, master_alpha=1.0, music_dock=None):
         if not self.ok or not hwnd:
             return False
         if not self.ensure_surface(w, h):
@@ -1087,16 +1104,61 @@ class Win32GdipLayeredRenderer:
                         gp.GdipDrawString(g, ctypes.c_wchar_p(p["ch"]), -1, self.font_fx, ctypes.byref(rf), self.str_fmt_fx, br)
                         gp.GdipDeleteBrush(br)
 
-            # 4. Crisp Anti-Aliased Rounded Speech Bubble
+            # 4. Sleek Hover Music Switcher Pill directly ABOVE the floating pet (clickable ⏮ / ⏯ / ⏭ / 🎵 / 💃!)
+            eff_bubble_bottom = bubble_bottom
+            if music_dock and self.font_bubble and self.str_fmt:
+                dx0, dy0, dw, dh = music_dock["box"]
+                eff_bubble_bottom = min(eff_bubble_bottom, int(dy0 - 6 * self.dpi_scale))
+                rad = dh / 2.0
+                p_dsh = ctypes.c_void_p()
+                if gp.GdipCreatePath(0, ctypes.byref(p_dsh)) == 0:
+                    self._add_round_rect(gp, p_dsh, dx0, dy0 + 2.0, dw, dh, rad)
+                    b_dsh = ctypes.c_void_p()
+                    if gp.GdipCreateSolidFill(ctypes.c_uint32(0x342B1D52), ctypes.byref(b_dsh)) == 0:
+                        gp.GdipFillPath(g, b_dsh, p_dsh)
+                        gp.GdipDeleteBrush(b_dsh)
+                    gp.GdipDeletePath(p_dsh)
+                p_dbg = ctypes.c_void_p()
+                if gp.GdipCreatePath(0, ctypes.byref(p_dbg)) == 0:
+                    self._add_round_rect(gp, p_dbg, dx0, dy0, dw, dh, rad)
+                    b_dfill = ctypes.c_void_p()
+                    if gp.GdipCreateSolidFill(ctypes.c_uint32(0xF4FCF8FF), ctypes.byref(b_dfill)) == 0:
+                        gp.GdipFillPath(g, b_dfill, p_dbg)
+                        gp.GdipDeleteBrush(b_dfill)
+                    dpen = ctypes.c_void_p()
+                    if gp.GdipCreatePen1(ctypes.c_uint32(0xDD7C3AED), ctypes.c_float(1.5), 2, ctypes.byref(dpen)) == 0:
+                        gp.GdipDrawPath(g, dpen, p_dbg)
+                        gp.GdipDeletePen(dpen)
+                    gp.GdipDeletePath(p_dbg)
+                hov_id = music_dock.get("hover", "")
+                for bid, lbl, bx0, by0, bx1, by1 in music_dock.get("buttons", []):
+                    is_h = (bid == hov_id)
+                    if is_h:
+                        p_bh = ctypes.c_void_p()
+                        if gp.GdipCreatePath(0, ctypes.byref(p_bh)) == 0:
+                            self._add_round_rect(gp, p_bh, bx0 + 1.5, by0 + 2.0, max(8.0, bx1 - bx0 - 3.0), max(8.0, by1 - by0 - 4.0), max(6.0, (by1 - by0 - 4.0) / 2.0))
+                            b_bh = ctypes.c_void_p()
+                            if gp.GdipCreateSolidFill(ctypes.c_uint32(0xE87C3AED), ctypes.byref(b_bh)) == 0:
+                                gp.GdipFillPath(g, b_bh, p_bh)
+                                gp.GdipDeleteBrush(b_bh)
+                            gp.GdipDeletePath(p_bh)
+                    b_bt = ctypes.c_void_p()
+                    col_bt = 0xFFFFFFFF if is_h else (0xFF7C3AED if bid == "playpause" and music_dock.get("playing") else 0xFF3B2866)
+                    if gp.GdipCreateSolidFill(ctypes.c_uint32(col_bt), ctypes.byref(b_bt)) == 0:
+                        brf = _RectF(float(bx0), float(by0), float(bx1 - bx0), float(by1 - by0))
+                        gp.GdipDrawString(g, ctypes.c_wchar_p(lbl), -1, self.font_bubble, ctypes.byref(brf), self.str_fmt, b_bt)
+                        gp.GdipDeleteBrush(b_bt)
+
+            # 5. Crisp Anti-Aliased Rounded Speech Bubble
             if bubble_text and self.font_bubble and self.str_fmt:
                 max_bw = float(max(130, w - 24))
-                lay = _RectF(0.0, 0.0, max_bw - 18.0, float(max(44, bubble_bottom - 12)))
+                lay = _RectF(0.0, 0.0, max_bw - 18.0, float(max(44, eff_bubble_bottom - 12)))
                 bnd = _RectF(0.0, 0.0, 0.0, 0.0)
                 gp.GdipMeasureString(g, ctypes.c_wchar_p(bubble_text), -1, self.font_bubble, ctypes.byref(lay), self.str_fmt, ctypes.byref(bnd), None, None)
                 bw = min(max_bw, max(64.0, bnd.Width + 22.0))
-                bh = min(float(max(40, bubble_bottom - 8)), max(28.0, bnd.Height + 13.0))
+                bh = min(float(max(40, eff_bubble_bottom - 8)), max(28.0, bnd.Height + 13.0))
                 bx = max(8.0, min(float(w) - bw - 8.0, cx - bw / 2.0))
-                by = max(6.0, float(bubble_bottom) - bh)
+                by = max(6.0, float(eff_bubble_bottom) - bh)
 
                 # Soft shadow
                 p_sh = ctypes.c_void_p()
@@ -1504,6 +1566,11 @@ class FloatingGeminiPet:
         self.music_hop_cd = 0.0
         self.music_step_dir = 1.0
         self.music_step_offset = 0.0
+        self.hovering = False
+        self.music_dock_visible_until = 0.0
+        self.dock_hover_btn = ""
+        self.dock_pressed_btn = ""
+        self.active_ambient = "off"
         self.media_sensor = None
         if MediaSensorService is not None:
             try:
@@ -1536,10 +1603,13 @@ class FloatingGeminiPet:
             self.gdip.attach_hwnd(get_root_hwnd(self.root))
             self.render_gdip_frame()
 
+        self.canvas.bind("<Enter>", self.on_enter)
+        self.canvas.bind("<Motion>", self.on_motion)
+        self.canvas.bind("<Leave>", self.on_leave)
         self.canvas.bind("<ButtonPress-1>", self.on_down)
         self.canvas.bind("<B1-Motion>", self.on_drag)
         self.canvas.bind("<ButtonRelease-1>", self.on_up)
-        self.canvas.bind("<Double-Button-1>", lambda _e: self.open_quick_chat())
+        self.canvas.bind("<Double-Button-1>", self.on_double_click)
         self.canvas.bind("<Button-3>", self.on_right_click)
         self.canvas.bind("<MouseWheel>", self.on_wheel)
 
@@ -1657,6 +1727,72 @@ class FloatingGeminiPet:
         self.anim_until = self.anim_start + dur
         self.anim_fx_accum = 0.0
 
+    def is_music_dock_visible(self):
+        return bool(self.hovering or time.time() < self.music_dock_visible_until or self.dock_hover_btn)
+
+    def _compute_music_dock(self):
+        w = self.win_width()
+        sc = getattr(self.gdip, "dpi_scale", 1.0) if self.use_gdip else 1.0
+        snap = self.media_sensor.get_snapshot() if self.media_sensor else {}
+        is_playing = bool(snap.get("musicPlaying"))
+        dock_h = max(28.0, round(28.0 * sc))
+        btn_specs = [
+            ("prev", "⏮", 32.0),
+            ("playpause", "⏸" if is_playing else "▶", 34.0),
+            ("next", "⏭", 32.0),
+            ("pick", "🎵切歌", 58.0),
+            ("dance", "💃", 34.0),
+        ]
+        pad_x = round(6.0 * sc)
+        total_w = pad_x * 2.0 + sum(round(bw * sc) for _, _, bw in btn_specs)
+        max_w = float(w - 10)
+        scale_fit = min(1.0, max_w / max(1.0, total_w))
+        dw = total_w * scale_fit
+        dx0 = (w - dw) / 2.0
+        sprite_top = self.sprite_bottom_y() - self.size
+        dy0 = max(8.0, sprite_top - dock_h - round(6.0 * sc))
+        buttons = []
+        cur_x = dx0 + pad_x * scale_fit
+        for bid, lbl, bw in btn_specs:
+            bw_s = round(bw * sc) * scale_fit
+            buttons.append((bid, lbl, cur_x, dy0, cur_x + bw_s, dy0 + dock_h))
+            cur_x += bw_s
+        return {
+            "box": (dx0, dy0, dw, dock_h),
+            "buttons": buttons,
+            "hover": self.dock_hover_btn,
+            "playing": is_playing,
+        }
+
+    def _hit_test_music_dock(self, x, y):
+        if not self.is_music_dock_visible():
+            return ""
+        dock = self._compute_music_dock()
+        for bid, _lbl, x0, y0, x1, y1 in dock["buttons"]:
+            if x0 <= x <= x1 and y0 <= y <= y1:
+                return bid
+        return ""
+
+    def on_enter(self, e):
+        self.hovering = True
+        self.music_dock_visible_until = time.time() + 2.4
+        self.dock_hover_btn = self._hit_test_music_dock(e.x, e.y)
+
+    def on_motion(self, e):
+        self.hovering = True
+        self.music_dock_visible_until = time.time() + 2.4
+        self.dock_hover_btn = self._hit_test_music_dock(e.x, e.y)
+
+    def on_leave(self, _e):
+        self.hovering = False
+        self.dock_hover_btn = ""
+        self.music_dock_visible_until = max(self.music_dock_visible_until, time.time() + 1.2)
+
+    def on_double_click(self, e):
+        if self._hit_test_music_dock(e.x, e.y):
+            return
+        self.open_quick_chat()
+
     def render_gdip_frame(self):
         if not self.use_gdip or self.hidden_for_focus:
             return
@@ -1669,6 +1805,7 @@ class FloatingGeminiPet:
         vf = self.visual_facing
         if abs(vf) < 0.12:
             vf = 0.12 if self.facing >= 0 else -0.12
+        dock = self._compute_music_dock() if (self.is_music_dock_visible() and not self.dragging) else None
         self.gdip.render(
             hwnd=hwnd,
             win_x=self.win_x,
@@ -1691,6 +1828,7 @@ class FloatingGeminiPet:
             bubble_bottom=self.bubble_bottom_y(),
             particles=self.particles,
             master_alpha=self.alpha,
+            music_dock=dock,
         )
 
     def set_sprite_style(self, style, persist=True):
@@ -1734,7 +1872,7 @@ class FloatingGeminiPet:
 
     def bubble_headroom(self):
         sc = getattr(self.gdip, "dpi_scale", 1.0) if self.use_gdip else 1.0
-        return max(108, int(92 * sc))
+        return max(132, int(116 * sc))
 
     def win_height(self):
         return self.size + self.bubble_headroom() + 14
@@ -1802,39 +1940,15 @@ class FloatingGeminiPet:
                 pin_above_window(my_hwnd, 0, make_topmost=True)
 
         w = self.win_width()
-        if self.anchor == "corner_br":
-            ox = float(fl.get("brOffsetX", 8))
-            oy = float(fl.get("brOffsetY", 8))
-            if ag is not None:
-                _, (al, at, ar, ab), sc, _, _ = ag
-                pad_r = (w - self.size) / 2.0
-                nx = int(ar - self.size - pad_r - ox * sc)
-                ny = int(ab - h - oy * sc)
-            else:
-                nx = int(vx + vw - w - 24)
-                ny = int(vy + vh - h - 56)
-        elif self.anchor == "composer_top":
-            ox = float(fl.get("composerOffsetX", 96))
-            oy = float(fl.get("composerOffsetY", 124))
-            if ag is not None:
-                _, (al, at, ar, ab), sc, _, _ = ag
-                center_x = (al + ar) / 2.0
-                nx = int(center_x + ox * sc - w / 2.0)
-                ny = int(ab - oy * sc - h)
-            else:
-                nx = int(vx + vw / 2 - w / 2)
-                ny = int(vy + vh - h - 180)
+        ag_rect = ag[1] if ag is not None else None
+        sc = ag[2] if ag is not None else 1.0
+        if compute_anchor_position is not None:
+            nx, ny = compute_anchor_position(
+                self.anchor, ag_rect, sc, w, h, self.size, self.sprite_bottom_y(), fl, (vx, vy, vw, vh)
+            )
         else:
-            fx = fl.get("freeX")
-            fy = fl.get("freeY")
-            if fx is None or fy is None:
-                nx = int(vx + vw - w - 28)
-                ny = int(vy + vh - h - 56)
-            else:
-                nx, ny = int(fx), int(fy)
-
-        nx = max(vx, min(vx + vw - w, nx))
-        ny = max(vy, min(vy + vh - h, ny))
+            nx = int(vx + vw - w - 24)
+            ny = int(vy + vh - h - 56)
         self.cached_bounds = (vx, vy, vw, vh)
         if self.patrol_mode and not self.sleeping and not force:
             # During active patrol, only absorb real Antigravity window moves (>= 4px) and NEVER yank win_x back!
@@ -1881,19 +1995,25 @@ class FloatingGeminiPet:
         ts = int(time.time() * 1000)
         self.local_float_ts = ts
         def _save_anc(s):
-            s.setdefault("floating", dict(DEFAULT_FLOATING)).update({
-                "enabled": True,
-                "anchor": anchor,
-                "freeX": self.win_x if anchor == "free" else s.get("floating", {}).get("freeX"),
-                "freeY": self.win_y if anchor == "free" else s.get("floating", {}).get("freeY"),
-            })
+            fl = s.setdefault("floating", dict(DEFAULT_FLOATING))
+            fl["enabled"] = True
+            fl["anchor"] = anchor
+            if anchor == "corner_br":
+                fl["brOffsetX"] = ANCHOR_DEFAULTS["brOffsetX"]
+                fl["brOffsetY"] = ANCHOR_DEFAULTS["brOffsetY"]
+            elif anchor == "composer_top":
+                fl["composerOffsetX"] = ANCHOR_DEFAULTS["composerOffsetX"]
+                fl["composerOffsetY"] = ANCHOR_DEFAULTS["composerOffsetY"]
+            elif anchor == "free":
+                fl["freeX"] = int(self.win_x)
+                fl["freeY"] = int(self.win_y)
             s.setdefault("fieldTimestamps", {})["floating"] = ts
         self.st = save_global_state(_save_anc)
         self.last_mtime = os.path.getmtime(STATE_FILE)
         self.reposition_for_anchor(force=True)
         names = {
-            "corner_br": "已停靠到【窗口右下角】↘✨",
-            "composer_top": "已停靠到【聊天输入框正上方】💬✨ 可直接拖拽微调左右高度！",
+            "corner_br": "已精准停靠到【窗口右下角】↘✨",
+            "composer_top": "已精准停靠到【聊天输入框正上方】💬✨ 可小幅拖拽微调！",
             "free": "已切换为【自由拖拽模式】✨ 拖到任意位置都会自动记住~",
         }
         self.say(names.get(anchor, "位置已更新 ✨"), 4000)
@@ -1980,6 +2100,14 @@ class FloatingGeminiPet:
             self.render_gdip_frame()
 
     def on_down(self, e):
+        hit_btn = self._hit_test_music_dock(e.x, e.y)
+        if hit_btn:
+            self.dock_pressed_btn = hit_btn
+            self.dragging = False
+            self.drag_moved = False
+            self.music_dock_visible_until = time.time() + 3.0
+            return
+        self.dock_pressed_btn = ""
         self.dragging = True
         self.drag_moved = False
         # Absorb any active patrol offset seamlessly so grabbing mid-patrol NEVER jumps on release!
@@ -1992,6 +2120,8 @@ class FloatingGeminiPet:
         self.win_sy = self.win_y
 
     def on_drag(self, e):
+        if self.dock_pressed_btn or not self.dragging:
+            return
         dx = e.x_root - self.drag_sx
         dy = e.y_root - self.drag_sy
         if abs(dx) > 4 or abs(dy) > 4:
@@ -2003,37 +2133,43 @@ class FloatingGeminiPet:
             self.apply_geometry(force_tk=False)
 
     def on_up(self, e):
+        if self.dock_pressed_btn:
+            btn = self.dock_pressed_btn
+            self.dock_pressed_btn = ""
+            self.music_dock_visible_until = time.time() + 3.2
+            if btn in ("prev", "playpause", "next"):
+                self.smart_music_action(btn)
+            elif btn == "pick":
+                self.open_music_switcher_menu(e.x_root, e.y_root)
+            elif btn == "dance":
+                self.cycle_music_dance()
+            return
         self.dragging = False
         if self.drag_moved:
-            # Persist exact position + stamp fieldTimestamps.floating so NO stale tab/poll can EVER yank her back!
+            # Persist exact position WITHOUT corrupting preset anchor offsets on far drags!
             self.patrol_offset = 0.0
             self.base_x = int(self.win_x)
             self.base_y = int(self.win_y)
             ag = find_antigravity_window()
+            ag_rect = ag[1] if ag is not None else None
+            sc = ag[2] if ag is not None else 1.0
             h = self.win_height()
             w = self.win_width()
             ts = int(time.time() * 1000)
             self.local_float_ts = ts
+            drag_res = (
+                classify_drag_result(self.anchor, ag_rect, sc, w, h, self.size, self.sprite_bottom_y(), self.win_x, self.win_y)
+                if classify_drag_result is not None
+                else {"anchor": "free", "freeX": int(self.win_x), "freeY": int(self.win_y)}
+            )
+            self.anchor = drag_res["anchor"]
             def _save_pos(s):
                 fl = s.setdefault("floating", dict(DEFAULT_FLOATING))
-                if self.anchor == "corner_br" and ag is not None:
-                    _, (al, at, ar, ab), sc, _, _ = ag
-                    pad_r = (w - self.size) / 2.0
-                    fl["brOffsetX"] = round((ar - self.size - pad_r - self.win_x) / sc, 2)
-                    fl["brOffsetY"] = round((ab - h - self.win_y) / sc, 2)
-                elif self.anchor == "composer_top" and ag is not None:
-                    _, (al, at, ar, ab), sc, _, _ = ag
-                    center_x = (al + ar) / 2.0
-                    fl["composerOffsetX"] = round((self.win_x + w / 2.0 - center_x) / sc, 2)
-                    fl["composerOffsetY"] = round((ab - h - self.win_y) / sc, 2)
-                else:
-                    fl["anchor"] = "free"
-                    fl["freeX"] = int(self.win_x)
-                    fl["freeY"] = int(self.win_y)
+                fl.update(drag_res)
                 s.setdefault("fieldTimestamps", {})["floating"] = ts
             self.st = save_global_state(_save_pos)
             self.last_mtime = os.path.getmtime(STATE_FILE)
-            self.say("新位置已牢牢记住 ✨", 2400)
+            self.say("已自由停靠并记住新位置 ✨（右键可随时一键回右下角/输入框）" if self.anchor == "free" else "微调位置已牢牢记住 ✨", 2600)
             return
 
         self.sleeping = False
@@ -2430,15 +2566,16 @@ class FloatingGeminiPet:
         snap = self.media_sensor.get_snapshot() if self.media_sensor else {}
         if snap.get("trackTitle"):
             mus_m.add_command(label=f"🎵 正在听：{snap['trackTitle'][:28]}", state="disabled")
+        mus_m.add_command(label="🎼 打开悬浮切歌面板（选歌 / 氛围音 / 选文件夹）", command=lambda rx=e.x_root, ry=e.y_root: self.root.after(10, lambda: self.open_music_switcher_menu(rx, ry)))
         mus_m.add_command(label=f"💃 切换听歌舞步（当前：{self.music_dance.get('name', '听歌')}）", command=self.cycle_music_dance)
-        mus_m.add_command(label="⏮ 上一首 (系统媒体键)", command=lambda: self.send_sys_media("prev"))
-        mus_m.add_command(label="⏯ 播放 / 暂停 (系统媒体键)", command=lambda: self.send_sys_media("playpause"))
-        mus_m.add_command(label="⏭ 下一首 (系统媒体键)", command=lambda: self.send_sys_media("next"))
+        mus_m.add_command(label="⏮ 上一首 (智能切歌)", command=lambda: self.smart_music_action("prev"))
+        mus_m.add_command(label="⏯ 播放 / 暂停 (智能控制)", command=lambda: self.smart_music_action("playpause"))
+        mus_m.add_command(label="⏭ 下一首 (智能切歌)", command=lambda: self.smart_music_action("next"))
         mus_m.add_separator()
         mus_m.add_command(label=f"{'☑' if pr.get('musicSync', True) else '☐'} 跟随电脑音乐实时律动", command=lambda: self.toggle_pref("musicSync"))
         mus_m.add_command(label=f"{'☑' if pr.get('sceneAwareness', True) else '☐'} 本地前台场景感知 (不上传标题)", command=lambda: self.toggle_pref("sceneAwareness"))
         mus_m.add_command(label=f"{'☑' if pr.get('autoIdleActions', True) else '☐'} 12 种自主待机微动作", command=lambda: self.toggle_pref("autoIdleActions"))
-        m.add_cascade(label="🎵 电脑音乐 & 全感官开关", menu=mus_m)
+        m.add_cascade(label="🎵 音乐切换 & 全感官开关", menu=mus_m)
 
         # Interactive Fun submenu (RPS / Magic / Sing / Patrol)
         fun_m = tk.Menu(m, tearoff=0)
@@ -2563,7 +2700,181 @@ class FloatingGeminiPet:
         lbl = {"prev": "⏮ 上一首", "playpause": "⏯ 播放/暂停", "next": "⏭ 下一首"}.get(action, action)
         self.set_pose("music", 2.0)
         self.spawn_particles(["♪", "♫"], count=3, rgb=0xEC4899)
-        self.say(f"🎵 已发送媒体键：{lbl}", 2000)
+        self.say(f"🎵 已切换外部播放器：{lbl}", 2000)
+
+    def _get_local_tracks(self):
+        folders = (self.st.get("music") or {}).get("folders") or []
+        return scan_local_music_tracks(folders, max_tracks=120)
+
+    def play_local_track(self, track, queue=None):
+        if not self.media_sensor or not track:
+            return
+        q = queue if isinstance(queue, list) and queue else self._get_local_tracks()
+        vol = float((self.st.get("music") or {}).get("volume", 0.7))
+        pmode = str((self.st.get("music") or {}).get("playMode", "list"))
+        self.active_ambient = "off"
+        self.media_sensor.player.handle_command({
+            "op": "play",
+            "trackId": track.get("id", ""),
+            "trackName": track.get("name", ""),
+            "filePath": track.get("filePath", ""),
+            "volume": vol,
+            "playMode": pmode,
+            "queue": q,
+        })
+        self.sleeping = False
+        self.set_pose("music", 3.0)
+        self.spawn_particles(["♪", "♫", "✨"], count=4, rgb=0xEC4899)
+        self.say(f"💿 开始播放本地音乐：《{track.get('name', '')[:22]}》♪", 3200)
+
+    def play_ambient_preset(self, preset):
+        if not self.media_sensor:
+            return
+        if preset == "off" or preset == self.active_ambient:
+            self.active_ambient = "off"
+            self.media_sensor.player.handle_command({"op": "stop"})
+            self.say("🔇 已关闭放松氛围音", 2000)
+            return
+        if ensure_ambient_wav is None:
+            return
+        labels = {"starlight_box": "🌌 星光八音盒", "soft_rain": "🌧️ 细雨夜读", "warm_fire": "🔥 深夜篝火"}
+        wav_path = ensure_ambient_wav(GLOBAL_DIR, preset)
+        vol = float((self.st.get("music") or {}).get("volume", 0.7))
+        self.active_ambient = preset
+        item = {"id": f"amb_{preset}", "name": labels.get(preset, preset), "filePath": wav_path}
+        self.media_sensor.player.handle_command({
+            "op": "play",
+            "trackId": item["id"],
+            "trackName": item["name"],
+            "filePath": wav_path,
+            "volume": vol,
+            "playMode": "loop",
+            "queue": [item],
+        })
+        self.sleeping = False
+        self.set_pose("music_chill", 3.5)
+        self.spawn_particles(["♬", "✨"], count=4, rgb=0x8B5CF6)
+        self.say(f"🎵 已开启放松氛围音：{labels.get(preset, preset)} ✨", 3000)
+
+    def set_jukebox_volume(self, vol):
+        v = max(0.0, min(1.0, float(vol)))
+        if self.media_sensor:
+            self.media_sensor.player.handle_command({"op": "volume", "volume": v})
+        ts = int(time.time() * 1000)
+        def _upd(s):
+            s.setdefault("music", {})["volume"] = round(v, 2)
+            s.setdefault("fieldTimestamps", {})["music"] = ts
+        self.st = save_global_state(_upd)
+        self.last_mtime = os.path.getmtime(STATE_FILE)
+        self.say(f"🔊 桌宠音量已调至 {int(round(v * 100))}%", 1800)
+
+    def add_music_folder_dialog(self):
+        self.menu_open = True
+        try:
+            picked = filedialog.askdirectory(parent=self.root, title="选择电脑本地音乐文件夹")
+        except Exception:
+            picked = ""
+        finally:
+            self.menu_open = False
+        if not picked or not os.path.isdir(picked):
+            return
+        ts = int(time.time() * 1000)
+        def _add(s):
+            m = s.setdefault("music", {"folders": [], "volume": 0.7, "playMode": "list", "favorites": [], "ambientPreset": "off"})
+            fl = list(m.get("folders") or [])
+            if picked not in fl:
+                fl.append(picked)
+            m["folders"] = fl
+            s.setdefault("fieldTimestamps", {})["music"] = ts
+        self.st = save_global_state(_add)
+        self.last_mtime = os.path.getmtime(STATE_FILE)
+        tracks = self._get_local_tracks()
+        self.say(f"📁 已添加歌单文件夹（共发现 {len(tracks)} 首本地音乐）♪", 3600)
+
+    def smart_music_action(self, action):
+        """Directly switch/toggle music right on top of the floating pet (local jukebox OR external PC player)."""
+        snap = self.media_sensor.get_snapshot() if self.media_sensor else {}
+        jb = snap.get("jukeboxState") or {}
+        jb_active = bool(jb.get("playing") or (jb.get("paused") and jb.get("trackId")))
+        if jb_active and self.media_sensor:
+            if action == "playpause":
+                res = self.media_sensor.player.handle_command({"op": "toggle"})
+                self.say("▶ 继续播放本地点唱机 ♪" if res.get("playing") else "⏸ 已暂停本地点唱机", 2000)
+            elif action in ("prev", "next"):
+                res = self.media_sensor.player.handle_command({"op": action})
+                nm = res.get("trackName") or ("上一首" if action == "prev" else "下一首")
+                self.set_pose("music", 2.4)
+                self.spawn_particles(["♪", "♫"], count=3, rgb=0xEC4899)
+                self.say(f"{'⏮' if action == 'prev' else '⏭'} 已切换：《{nm[:22]}》♪", 2600)
+            return
+        if action == "playpause" and snap.get("smtcStatus") not in ("playing", "paused"):
+            tracks = self._get_local_tracks()
+            if tracks:
+                self.play_local_track(tracks[0], tracks)
+                return
+        self.send_sys_media(action)
+
+    def open_music_switcher_menu(self, rx, ry):
+        """Open crisp direct music-switching menu right on top of the floating pet."""
+        self.st = load_global_state()
+        self.menu_open = True
+        m = tk.Menu(self.root, tearoff=0)
+        snap = self.media_sensor.get_snapshot() if self.media_sensor else {}
+        jb = snap.get("jukeboxState") or {}
+        now_title = str(snap.get("trackTitle") or "").strip()
+        src_tag = "💿 本地点唱机" if jb.get("playing") else ("🎧 电脑播放器" if snap.get("smtcStatus") == "playing" else "🎵 待机")
+        m.add_command(label=f"{src_tag}：{now_title[:26] if now_title else '未检测到正在播放'}", state="disabled")
+        m.add_separator()
+        m.add_command(label="⏮ 上一首", command=lambda: self.smart_music_action("prev"))
+        m.add_command(label="⏸ 暂停" if snap.get("musicPlaying") else "▶ 播放 / 继续", command=lambda: self.smart_music_action("playpause"))
+        m.add_command(label="⏭ 下一首", command=lambda: self.smart_music_action("next"))
+        if jb.get("playing") or jb.get("paused"):
+            m.add_command(label="⏹ 停止本地点唱机 / 氛围音", command=lambda: self.play_ambient_preset("off"))
+        m.add_command(label=f"💃 切换听歌舞步（{self.music_dance.get('name', '踩点')}）", command=self.cycle_music_dance)
+        m.add_separator()
+
+        # Local PC music tracks directly switchable from the floating pet!
+        tracks = self._get_local_tracks()
+        tr_m = tk.Menu(m, tearoff=0)
+        if tracks:
+            cur_tid = jb.get("trackId", "")
+            for tr in tracks[:28]:
+                mark = "▶ " if (jb.get("playing") and tr["id"] == cur_tid) else "   "
+                tr_m.add_command(label=f"{mark}{tr['name'][:34]}", command=lambda t=tr, q=tracks: self.play_local_track(t, q))
+            if len(tracks) > 28:
+                tr_m.add_command(label=f"… 共 {len(tracks)} 首（用 ⏮/⏭ 可继续切）", state="disabled")
+        else:
+            tr_m.add_command(label="（暂未扫描到本地歌曲，请点下方添加文件夹）", state="disabled")
+        tr_m.add_separator()
+        tr_m.add_command(label="📁 添加电脑本地音乐文件夹...", command=lambda: self.root.after(10, self.add_music_folder_dialog))
+        m.add_cascade(label=f"📂 本地歌单点歌（{len(tracks)} 首）", menu=tr_m)
+
+        # Relaxing ambient soundscapes directly playable on the floating pet!
+        amb_m = tk.Menu(m, tearoff=0)
+        for pid, plbl in [("starlight_box", "🌌 星光八音盒"), ("soft_rain", "🌧️ 细雨夜读"), ("warm_fire", "🔥 深夜篝火"), ("off", "🔇 关闭氛围音")]:
+            mark = "● " if self.active_ambient == pid else "   "
+            amb_m.add_command(label=f"{mark}{plbl}", command=lambda x=pid: self.play_ambient_preset(x))
+        m.add_cascade(label="🌧️ 放松氛围白噪音", menu=amb_m)
+
+        # Volume submenu
+        cur_vol = int(round(float((self.st.get("music") or {}).get("volume", 0.7)) * 100))
+        vol_m = tk.Menu(m, tearoff=0)
+        for pct in (30, 50, 70, 90, 100):
+            vol_m.add_command(label=f"{'✓ ' if abs(cur_vol - pct) <= 6 else '   '}{pct}%", command=lambda p=pct: self.set_jukebox_volume(p / 100.0))
+        m.add_cascade(label=f"🔊 音量调节（{cur_vol}%）", menu=vol_m)
+
+        # Explicit external PC player controls
+        ext_m = tk.Menu(m, tearoff=0)
+        ext_m.add_command(label="⏮ 外部播放器上一首", command=lambda: self.send_sys_media("prev"))
+        ext_m.add_command(label="⏯ 外部播放器播放 / 暂停", command=lambda: self.send_sys_media("playpause"))
+        ext_m.add_command(label="⏭ 外部播放器下一首", command=lambda: self.send_sys_media("next"))
+        m.add_cascade(label="🎧 电脑外部音乐软件控制", menu=ext_m)
+
+        try:
+            m.tk_popup(int(rx), int(ry))
+        finally:
+            m.grab_release()
+            self.menu_open = False
 
     def toggle_pref(self, key):
         ts = int(time.time() * 1000)

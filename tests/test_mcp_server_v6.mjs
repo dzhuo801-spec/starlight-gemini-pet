@@ -32,7 +32,7 @@ fs.writeFileSync(
 
 function startServer() {
   const srv = spawn(process.execPath, [path.resolve("e:/gemini ai/协作/starlight-gemini-pet-plugin/bin/pet-mcp-server.mjs")], {
-    env: { ...process.env, GEMINI_PET_DATA_DIR: tmpData },
+    env: { ...process.env, GEMINI_PET_DATA_DIR: tmpData, GEMINI_PET_NO_AUTOLAUNCH: "1" },
     stdio: ["pipe", "pipe", "pipe"],
   });
   let buf = "";
@@ -116,4 +116,48 @@ test("MCP server v6 exposes all v5 + v6 tools, migrates Lv.12 save, and handles 
     try { fs.rmSync(tmpData, { recursive: true, force: true }); } catch (_) {}
     try { fs.rmSync(tmpMusic, { recursive: true, force: true }); } catch (_) {}
   }
+});
+
+test("Plugin ships SessionStart auto-restore hook and MCP server auto-restores last floating state safely", async () => {
+  const pluginRoot = path.resolve("e:/gemini ai/协作/starlight-gemini-pet-plugin");
+  const hooksPath = path.join(pluginRoot, "hooks.json");
+  assert.ok(fs.existsSync(hooksPath), "hooks.json must exist at plugin root for SessionStart auto-restore");
+  const hooksJson = JSON.parse(fs.readFileSync(hooksPath, "utf8"));
+  const entries = Object.values(hooksJson);
+  assert.ok(
+    entries.some((h) => Array.isArray(h?.SessionStart) && h.SessionStart.length > 0),
+    "hooks.json must define a SessionStart hook"
+  );
+
+  const restoreScript = path.join(pluginRoot, "bin", "auto-restore-pet.mjs");
+  assert.ok(fs.existsSync(restoreScript), "bin/auto-restore-pet.mjs must exist");
+
+  // Run auto-restore-pet.mjs with floating.enabled=false -> must output {} cleanly and exit 0
+  const td = fs.mkdtempSync(path.join(os.tmpdir(), "sgp-restore-test-"));
+  try {
+    fs.writeFileSync(
+      path.join(td, "pet_state.json"),
+      JSON.stringify({ schemaVersion: 4, floating: { enabled: false, anchor: "corner_br" } }),
+      "utf8"
+    );
+    const out = await new Promise((resolve, reject) => {
+      const p = spawn(process.execPath, [restoreScript], {
+        env: { ...process.env, GEMINI_PET_DATA_DIR: td, GEMINI_PET_NO_AUTOLAUNCH: "1" },
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      let stdout = "";
+      p.stdout.on("data", (d) => (stdout += d.toString("utf8")));
+      p.on("exit", (code) => resolve({ code, stdout: stdout.trim() }));
+      p.on("error", reject);
+      p.stdin.end("{}");
+    });
+    assert.equal(out.code, 0);
+    assert.deepEqual(JSON.parse(out.stdout || "{}"), {});
+  } finally {
+    try { fs.rmSync(td, { recursive: true, force: true }); } catch (_) {}
+  }
+
+  // MCP server must call ensureFloatingPetRestored on initialize
+  const srvSrc = fs.readFileSync(path.join(pluginRoot, "bin", "pet-mcp-server.mjs"), "utf8");
+  assert.ok(srvSrc.includes("ensureFloatingPetRestored"), "pet-mcp-server.mjs must auto-restore floating pet on startup");
 });

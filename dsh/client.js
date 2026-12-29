@@ -39,7 +39,7 @@
       const SIZE_KEY = "dsh-starlight-gemini-pet:size";
       const HIDDEN_KEY = "dsh-starlight-gemini-pet:hidden";
       const HANDLED_TS_KEY = "dsh-starlight-gemini-pet:lastPanelAt";
-      const ASSET_VER = "602";
+      const ASSET_VER = "603";
       const MUSIC_DANCE_ROUTINES = [
         { id: "head_nod", name: "🎧 踩点轻点头", pose: "music", tier: "groove", fx: ["♪", "♫"] },
         { id: "sway_groove", name: "🎶 微醺左右摇摆", pose: "music_chill", tier: "calm", fx: ["♫", "✨"] },
@@ -469,6 +469,7 @@
         const [patrol, setPatrol] = useState(false);
         const [subPop, setSubPop] = useState(""); // "" | "actions" | "music"
         const [musicHud, setMusicHud] = useState({ playing: false, trackName: "", ambientPreset: "off", source: "" });
+        const [dshMusicTracks, setDshMusicTracks] = useState([]);
         const [dancePose, setDancePose] = useState("music");
         const [danceName, setDanceName] = useState(MUSIC_DANCE_ROUTINES[0].name);
         const musicDanceRef = useRef({ routine: MUSIC_DANCE_ROUTINES[0], elapsed: 0, dur: 6.0, phase: 0, smoothBpm: 108, hopCd: 0, stepDir: 1, swayX: 0 });
@@ -1803,6 +1804,38 @@
           emitFx(["♪", "♫"], 2);
         };
 
+        const loadDshMusicTracks = useCallback(async () => {
+          try {
+            const r = await fetch("/gemini-pet/api/music/list");
+            const j = await r.json();
+            if (Array.isArray(j?.tracks)) setDshMusicTracks(j.tracks);
+          } catch (_) {}
+        }, []);
+
+        useEffect(() => {
+          if (subPop === "music") loadDshMusicTracks();
+        }, [subPop, loadDshMusicTracks]);
+
+        const smartDshMusicControl = (action) => {
+          const ha = hostAudioRef.current;
+          const jbActive = Boolean(ha.playing || (ha.paused && ha.trackId));
+          if (jbActive) {
+            const cmd = action === "playpause" ? "toggle" : action;
+            window.postMessage({ type: "sgp:music-cmd", cmd, payload: {} }, "*");
+            flashPose("music", 2200);
+            emitFx(["♪", "♫"], 2);
+            return;
+          }
+          if (action === "playpause" && !liveCtxRef.current?.musicPlaying && dshMusicTracks.length > 0) {
+            const first = dshMusicTracks[0];
+            window.postMessage({ type: "sgp:music-cmd", cmd: "play", payload: { trackId: first.id, trackName: first.name, queue: dshMusicTracks } }, "*");
+            flashPose("music", 2400);
+            emitFx(["♪", "♫"], 3);
+            return;
+          }
+          controlSysMedia(action);
+        };
+
         // Shimmer-free crisp rendering: both 768px original AND 6x-preupscaled 768px pixel master scale cleanly with smooth auto!
         const imgRenderStyle = { imageRendering: "auto" };
         const effectivePose =
@@ -2108,14 +2141,45 @@
                     h("button", { type: "button", className: "sgp-qbtn", onClick: cycleDshMusicDance, style: { background: "rgba(139,92,246,0.14)" } }, "🎲 换舞步")
                   ),
                   h("div", { style: { display: "flex", justifyContent: "center", gap: "4px" } },
-                    h("button", { type: "button", className: "sgp-qbtn", onClick: () => controlSysMedia("prev") }, "⏮"),
-                    h("button", { type: "button", className: "sgp-qbtn", onClick: () => controlSysMedia("playpause") }, "⏯ 播放/停"),
-                    h("button", { type: "button", className: "sgp-qbtn", onClick: () => controlSysMedia("next") }, "⏭")
+                    h("button", { type: "button", className: "sgp-qbtn", onClick: () => smartDshMusicControl("prev") }, "⏮"),
+                    h("button", { type: "button", className: "sgp-qbtn", onClick: () => smartDshMusicControl("playpause") }, musicHud.playing ? "⏸ 暂停" : "▶ 播放"),
+                    h("button", { type: "button", className: "sgp-qbtn", onClick: () => smartDshMusicControl("next") }, "⏭")
                   ),
+                  dshMusicTracks.length > 0
+                    ? h(
+                        "div",
+                        { style: { maxHeight: "96px", overflowY: "auto", display: "flex", flexDirection: "column", gap: "2px", borderTop: "1px dashed rgba(139,92,246,0.2)", paddingTop: "4px" } },
+                        dshMusicTracks.slice(0, 12).map((tr) =>
+                          h(
+                            "button",
+                            {
+                              key: tr.id,
+                              type: "button",
+                              className: "sgp-qbtn",
+                              onClick: () => {
+                                window.postMessage({ type: "sgp:music-cmd", cmd: "play", payload: { trackId: tr.id, trackName: tr.name, queue: dshMusicTracks } }, "*");
+                                flashPose("music", 2400);
+                                emitFx(["♪", "♫"], 3);
+                              },
+                              style: {
+                                textAlign: "left",
+                                overflow: "hidden",
+                                textOverflow: "ellipsis",
+                                whiteSpace: "nowrap",
+                                maxWidth: "184px",
+                                background: musicHud.trackName === tr.name && musicHud.playing ? "rgba(124,58,237,0.16)" : "transparent",
+                              },
+                            },
+                            (musicHud.trackName === tr.name && musicHud.playing ? "▶ " : "♪ ") + tr.name
+                          )
+                        )
+                      )
+                    : null,
                   h("div", { style: { display: "flex", justifyContent: "center", gap: "4px", borderTop: "1px dashed rgba(139,92,246,0.2)", paddingTop: "4px" } },
                     h("button", { type: "button", className: "sgp-qbtn", onClick: () => { window.postMessage({ type: "sgp:music-cmd", cmd: "ambient", payload: { preset: musicHud.ambientPreset === "starlight_box" ? "off" : "starlight_box" } }, "*"); } }, "🌌八音盒"),
                     h("button", { type: "button", className: "sgp-qbtn", onClick: () => { window.postMessage({ type: "sgp:music-cmd", cmd: "ambient", payload: { preset: musicHud.ambientPreset === "soft_rain" ? "off" : "soft_rain" } }, "*"); } }, "🌧️微雨"),
-                    h("button", { type: "button", className: "sgp-qbtn", onClick: () => { setSubPop(""); setPanelOpen(true); } }, "📂点唱机")
+                    h("button", { type: "button", className: "sgp-qbtn", onClick: () => { window.postMessage({ type: "sgp:music-cmd", cmd: "ambient", payload: { preset: musicHud.ambientPreset === "warm_fire" ? "off" : "warm_fire" } }, "*"); } }, "🔥篝火"),
+                    h("button", { type: "button", className: "sgp-qbtn", onClick: () => { setSubPop(""); setPanelOpen(true); } }, "📂")
                   )
                 )
               : null,
