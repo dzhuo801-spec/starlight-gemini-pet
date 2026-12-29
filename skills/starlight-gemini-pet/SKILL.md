@@ -1,9 +1,9 @@
 ---
 name: starlight-gemini-pet
-description: 打开并控制星芒异瞳狐耳 Gemini 娘 AI 电子宠物 v5.0（自动扫描本机多套环境变量如 DEEPSEEK_API_KEY / GEMINI_API_KEY 等并支持聊天内一键秒切与动态拉取接口全部模型、Key 不落盘；内置 11 家主流 API 与 Ollama 对话、多会话上下文记忆与人设切换；含反重力额度余额 + 本对话/累计 API Token 与美元/人民币计价观测台；真实精力/饱食度物理校验、主动冒话与不理会生小气机制；跨工作区全局存档永不掉级；支持窗口右下角、输入框上方、对话内嵌与侧边栏；含商店、8 套换装、8 种美食、打工赚星币与玩具）。当用户在任意窗口/工作区提到打开小宠物、召唤 Gemini 娘、和宠物聊天、配置 DeepSeek/Gemini API、查看额度/费用、切换位置或逛商店时触发。
+description: 打开并控制星芒异瞳狐耳 Gemini 娘 AI 电子宠物 v6.0（Antigravity + DeepSeek Harness 双平台互通；接入电脑系统音乐实时节拍律动 CoreAudio + SMTC 歌名遥控 + 星光点唱机本地音乐与 3 种放松氛围音；12 套双画风动作与 12 套换装 + 12 种自主待机微动作 + 全感官本地场景与 AI 状态感知；Lv.30 养成、星光节拍拍/记忆星图小游戏、16 件扭蛋图鉴、18 项可领奖成就、7 日连签与舞台奇遇；多环境变量 API 聊天与额度观测台；跨工作区全局存档无缝升级永不掉级）。当用户在任意窗口/工作区提到打开小宠物、召唤 Gemini 娘、听歌放松、和宠物聊天、配置 DeepSeek/Gemini API、查看额度/费用、切换位置或逛商店时触发。
 ---
 
-# Starlight Gemini Pet v5.0
+# Starlight Gemini Pet v6.0
 
 星芒异瞳狐耳 Gemini 娘 AI 电子宠物插件（零第三方 Node 运行时依赖，全局存档目录：`~/.gemini/config/starlight-gemini-pet-data/`，含 `pet_state.json`、`api_config.json`、`chat_history.json`、`api_usage.json`，切换任意工作区/窗口永不掉级）。
 
