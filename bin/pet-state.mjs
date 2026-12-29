@@ -22,12 +22,40 @@ export const POSES = [
   "cheer",
   "sleep",
   "music",
+  "music_sing",
+  "music_glow",
+  "music_chill",
   "code",
   "shy",
   "curious",
   "yawn",
   "sulk",
 ];
+
+export const MUSIC_DANCE_ROUTINES = [
+  { id: "head_nod", name: "🎧 踩点轻点头", pose: "music", tier: "groove", fx: ["♪", "♫"] },
+  { id: "sway_groove", name: "🎶 微醺左右摇摆", pose: "music_chill", tier: "calm", fx: ["♫", "✨"] },
+  { id: "side_step", name: "💃 节拍左右滑步", pose: "music", tier: "groove", fx: ["♪", "✦", "★"] },
+  { id: "hop_bounce", name: "⚡ 蹦迪欢快双连跳", pose: "music_glow", tier: "hype", fx: ["★", "♪", "✨"] },
+  { id: "glow_cheer", name: "🪄 双色荧光棒打 Call", pose: "music_glow", tier: "hype", fx: ["✦", "♡", "♫"] },
+  { id: "idol_spin", name: "🌟 偶像星光转圈", pose: "music_sing", tier: "hype", fx: ["✨", "⭐", "♪"] },
+  { id: "chorus_sing", name: "🎤 副歌陶醉开麦", pose: "music_sing", tier: "groove", fx: ["♪", "♫", "♡"] },
+  { id: "chill_float", name: "☁️ 治愈漂浮轻晃", pose: "music_chill", tier: "calm", fx: ["♬", "✨", "✧"] },
+];
+
+export function pickNextMusicDance(currentId = "", energy = 0.3, isAmbient = false) {
+  const calmIds = new Set(["chill_float", "sway_groove", "head_nod", "chorus_sing"]);
+  const hypeIds = new Set(["glow_cheer", "hop_bounce", "idol_spin", "chorus_sing", "side_step"]);
+  let pool = MUSIC_DANCE_ROUTINES;
+  if (isAmbient || Number(energy) < 0.16) {
+    pool = MUSIC_DANCE_ROUTINES.filter((r) => calmIds.has(r.id));
+  } else if (Number(energy) >= 0.45) {
+    pool = MUSIC_DANCE_ROUTINES.filter((r) => hypeIds.has(r.id));
+  }
+  const filtered = pool.filter((r) => r.id !== currentId);
+  const src = filtered.length > 0 ? filtered : MUSIC_DANCE_ROUTINES.filter((r) => r.id !== currentId);
+  return src[Math.floor(Math.random() * src.length)] || MUSIC_DANCE_ROUTINES[0];
+}
 
 export const OUTFIT_IDS = [
   "classic",

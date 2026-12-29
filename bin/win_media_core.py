@@ -15,6 +15,7 @@ import ctypes
 import ctypes.wintypes as wt
 import json
 import os
+import random
 import re
 import subprocess
 import sys
@@ -57,6 +58,33 @@ def is_pid_alive_safe(pid: int) -> bool:
         return False
 
 SCENE_ENUM = ("coding", "music", "video", "gaming", "reading", "other")
+
+MUSIC_DANCE_ROUTINES = [
+    {"id": "head_nod", "name": "🎧 踩点轻点头", "pose": "music", "tier": "groove", "fx": ["♪", "♫"]},
+    {"id": "sway_groove", "name": "🎶 微醺左右摇摆", "pose": "music_chill", "tier": "calm", "fx": ["♫", "✨"]},
+    {"id": "side_step", "name": "💃 节拍左右滑步", "pose": "music", "tier": "groove", "fx": ["♪", "✦", "★"]},
+    {"id": "hop_bounce", "name": "⚡ 蹦迪欢快双连跳", "pose": "music_glow", "tier": "hype", "fx": ["★", "♪", "✨"]},
+    {"id": "glow_cheer", "name": "🪄 双色荧光棒打 Call", "pose": "music_glow", "tier": "hype", "fx": ["✦", "♡", "♫"]},
+    {"id": "idol_spin", "name": "🌟 偶像星光转圈", "pose": "music_sing", "tier": "hype", "fx": ["✨", "⭐", "♪"]},
+    {"id": "chorus_sing", "name": "🎤 副歌陶醉开麦", "pose": "music_sing", "tier": "groove", "fx": ["♪", "♫", "♡"]},
+    {"id": "chill_float", "name": "☁️ 治愈漂浮轻晃", "pose": "music_chill", "tier": "calm", "fx": ["♬", "✨", "✧"]},
+]
+
+
+def pick_next_music_dance(current_id: str = "", energy: float = 0.3, is_ambient: bool = False) -> dict:
+    """Energy-aware music dance routine picker that never repeats the same move twice in a row."""
+    calm_ids = {"chill_float", "sway_groove", "head_nod", "chorus_sing"}
+    hype_ids = {"glow_cheer", "hop_bounce", "idol_spin", "chorus_sing", "side_step"}
+    if is_ambient or float(energy or 0.0) < 0.16:
+        pool = [r for r in MUSIC_DANCE_ROUTINES if r["id"] in calm_ids]
+    elif float(energy or 0.0) >= 0.45:
+        pool = [r for r in MUSIC_DANCE_ROUTINES if r["id"] in hype_ids]
+    else:
+        pool = list(MUSIC_DANCE_ROUTINES)
+    filtered = [r for r in pool if r["id"] != current_id]
+    if not filtered:
+        filtered = [r for r in MUSIC_DANCE_ROUTINES if r["id"] != current_id]
+    return random.choice(filtered) if filtered else MUSIC_DANCE_ROUTINES[0]
 
 CODING_PROCS = {
     "antigravity.exe", "dsh.exe", "deepseek-harness.exe", "code.exe", "code - insiders.exe",

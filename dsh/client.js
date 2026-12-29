@@ -39,7 +39,27 @@
       const SIZE_KEY = "dsh-starlight-gemini-pet:size";
       const HIDDEN_KEY = "dsh-starlight-gemini-pet:hidden";
       const HANDLED_TS_KEY = "dsh-starlight-gemini-pet:lastPanelAt";
-      const ASSET_VER = "600";
+      const ASSET_VER = "601";
+      const MUSIC_DANCE_ROUTINES = [
+        { id: "head_nod", name: "🎧 踩点轻点头", pose: "music", tier: "groove", fx: ["♪", "♫"] },
+        { id: "sway_groove", name: "🎶 微醺左右摇摆", pose: "music_chill", tier: "calm", fx: ["♫", "✨"] },
+        { id: "side_step", name: "💃 节拍左右滑步", pose: "music", tier: "groove", fx: ["♪", "✦", "★"] },
+        { id: "hop_bounce", name: "⚡ 蹦迪欢快双连跳", pose: "music_glow", tier: "hype", fx: ["★", "♪", "✨"] },
+        { id: "glow_cheer", name: "🪄 双色荧光棒打 Call", pose: "music_glow", tier: "hype", fx: ["✦", "♡", "♫"] },
+        { id: "idol_spin", name: "🌟 偶像星光转圈", pose: "music_sing", tier: "hype", fx: ["✨", "⭐", "♪"] },
+        { id: "chorus_sing", name: "🎤 副歌陶醉开麦", pose: "music_sing", tier: "groove", fx: ["♪", "♫", "♡"] },
+        { id: "chill_float", name: "☁️ 治愈漂浮轻晃", pose: "music_chill", tier: "calm", fx: ["♬", "✨", "✧"] },
+      ];
+      function pickNextMusicDance(currentId, energy, isAmbient) {
+        const calmIds = new Set(["chill_float", "sway_groove", "head_nod", "chorus_sing"]);
+        const hypeIds = new Set(["glow_cheer", "hop_bounce", "idol_spin", "chorus_sing", "side_step"]);
+        let pool = MUSIC_DANCE_ROUTINES;
+        if (isAmbient || energy < 0.16) pool = MUSIC_DANCE_ROUTINES.filter((r) => calmIds.has(r.id));
+        else if (energy >= 0.45) pool = MUSIC_DANCE_ROUTINES.filter((r) => hypeIds.has(r.id));
+        const filtered = pool.filter((r) => r.id !== currentId);
+        const src = filtered.length ? filtered : MUSIC_DANCE_ROUTINES.filter((r) => r.id !== currentId);
+        return src[Math.floor(Math.random() * src.length)] || MUSIC_DANCE_ROUTINES[0];
+      }
       const SIZES = [
         { label: "小 (104px)", val: 104 },
         { label: "中 (136px)", val: 136 },
@@ -449,6 +469,9 @@
         const [patrol, setPatrol] = useState(false);
         const [subPop, setSubPop] = useState(""); // "" | "actions" | "music"
         const [musicHud, setMusicHud] = useState({ playing: false, trackName: "", ambientPreset: "off", source: "" });
+        const [dancePose, setDancePose] = useState("music");
+        const [danceName, setDanceName] = useState(MUSIC_DANCE_ROUTINES[0].name);
+        const musicDanceRef = useRef({ routine: MUSIC_DANCE_ROUTINES[0], elapsed: 0, dur: 5.6, hopCd: 0, stepDir: 1 });
         const liveCtxRef = useRef({ musicPlaying: false, audioPeak: 0, beatPulse: 0, beatBpmEst: 108, trackTitle: "", sceneCategory: "other", afkSec: 0 });
         const hostAudioRef = useRef({
           audio: null, ac: null, analyser: null, data: null, srcNode: null,
@@ -978,26 +1001,100 @@
                 tgtRot += Math.sin(el * 9.0) * 5.5;
               }
             } else {
-              // v6.0 Real-Time Music Beat Dance (Local Persistent Audio OR Windows CoreAudio) + 12 Autonomous Idle Routines
+              // v6.0 Real-Time 8-Routine Music Dance Choreography (Local Persistent Audio OR Windows CoreAudio) + 12 Autonomous Idle Routines
               const ha = hostAudioRef.current;
               const lc = liveCtxRef.current || {};
               const localMusicOn = Boolean((ha.audio && !ha.audio.paused && !ha.audio.ended) || ha.ambientPreset !== "off");
               const extMusicOn = Boolean(lc.musicPlaying);
               const busy = activityRef.current === "thinking" || activityRef.current === "tool";
               if ((localMusicOn || extMusicOn) && !busy && !ph.animMode) {
-                const bpm = Math.max(70, Math.min(180, Number(lc.beatBpmEst || 112)));
-                const wave = Math.pow(0.5 + 0.5 * Math.sin(t * (bpm / 60) * Math.PI * 2), 2);
+                const bpm = Math.max(72, Math.min(178, Number(lc.beatBpmEst || 112)));
+                const bps = bpm / 60;
+                const beatPhase = t * bps * Math.PI * 2;
+                const wave = Math.pow(0.5 + 0.5 * Math.sin(beatPhase), 2);
                 const pulse = localMusicOn
                   ? Math.max(ha.lastBeatPulse || 0, wave * 0.42)
                   : Math.max(Number(lc.beatPulse || 0), Number(lc.audioPeak || 0) * 1.15, wave * 0.38);
-                extraBob = Math.max(extraBob, pulse * 14);
-                tgtRot += Math.sin(t * (bpm / 60) * Math.PI) * 8.2;
-                tgtSx += (0.4 - pulse) * 0.085;
-                tgtSy += (pulse - 0.4) * 0.105;
+                const isAmb = localMusicOn && ha.ambientPreset !== "off";
+                const md = musicDanceRef.current;
+                md.elapsed += dt;
+                if (md.hopCd > 0) md.hopCd -= dt;
+                if (md.elapsed >= md.dur) {
+                  const nxt = pickNextMusicDance(md.routine.id, isAmb ? 0.1 : pulse, isAmb);
+                  md.routine = nxt;
+                  md.elapsed = 0;
+                  md.dur = 4.8 + Math.random() * 2.8;
+                  md.stepDir = Math.random() > 0.5 ? 1 : -1;
+                  ph.facing = 1;
+                  setDancePose(nxt.pose);
+                  setDanceName(nxt.name);
+                }
+                const r = md.routine;
+                const el = md.elapsed;
+                if (r.id === "head_nod") {
+                  const nod = Math.pow(Math.abs(Math.sin(beatPhase * 0.5)), 1.6);
+                  extraBob = Math.max(extraBob, nod * 10.5);
+                  tgtRot += Math.sin(beatPhase * 0.5) * 6.8;
+                  tgtSx += (0.45 - nod) * 0.095;
+                  tgtSy += (nod - 0.45) * 0.115;
+                } else if (r.id === "sway_groove") {
+                  const sw = Math.sin(beatPhase * 0.25);
+                  tgtRot += sw * 13.0;
+                  extraBob = Math.max(extraBob, Math.abs(Math.cos(beatPhase * 0.5)) * 7.5);
+                  tgtSx -= Math.abs(sw) * 0.04;
+                  tgtSy += Math.abs(sw) * 0.05;
+                } else if (r.id === "side_step") {
+                  const stepOsc = Math.sin(beatPhase * 0.25);
+                  const stepHop = Math.abs(Math.sin(beatPhase * 0.5));
+                  ph.facing = (stepOsc * md.stepDir) >= 0 ? 1 : -1;
+                  extraBob = Math.max(extraBob, stepHop * 12);
+                  tgtRot += Math.sin(beatPhase * 0.5) * 8.5;
+                  tgtSx += (0.4 - stepHop) * 0.07;
+                  tgtSy += (stepHop - 0.4) * 0.09;
+                } else if (r.id === "hop_bounce") {
+                  const bp = Math.abs(Math.sin(beatPhase * 0.5));
+                  extraBob = Math.max(extraBob, bp * 14.5);
+                  tgtRot += Math.sin(beatPhase * 0.5) * 9.5;
+                  tgtSx += (0.35 - bp) * 0.11;
+                  tgtSy += (bp - 0.35) * 0.13;
+                  if (ph.jumpY <= 0 && md.hopCd <= 0 && (pulse > 0.52 || bp > 0.92)) {
+                    ph.jumpVy = 155;
+                    md.hopCd = Math.max(0.48, 1.0 / bps);
+                  }
+                } else if (r.id === "glow_cheer") {
+                  const cw = Math.sin(beatPhase);
+                  const pump = Math.abs(Math.sin(beatPhase * 0.5));
+                  tgtRot += cw * 12.5;
+                  extraBob = Math.max(extraBob, pump * 14);
+                  tgtSx -= pump * 0.06;
+                  tgtSy += pump * 0.09;
+                  ph.facing = Math.sin(beatPhase * 0.18) >= 0 ? 1 : -1;
+                } else if (r.id === "idol_spin") {
+                  const prog = (el % 2.4) / 2.4;
+                  ph.facing = prog < 0.5 ? 1 : -1;
+                  tgtRot += Math.sin(prog * Math.PI * 2) * 14;
+                  extraBob = Math.max(extraBob, Math.sin(prog * Math.PI) * 15.5);
+                  tgtSx -= Math.sin(prog * Math.PI) * 0.08;
+                  tgtSy += Math.sin(prog * Math.PI) * 0.11;
+                } else if (r.id === "chorus_sing") {
+                  const sway = Math.sin(beatPhase * 0.35);
+                  const passion = Math.pow(0.5 + 0.5 * Math.sin(beatPhase * 0.5), 2);
+                  tgtRot += sway * 10.5;
+                  extraBob = Math.max(extraBob, passion * 11);
+                  tgtSy += passion * 0.09;
+                  tgtSx -= passion * 0.06;
+                } else {
+                  const lev = 0.5 + 0.5 * Math.sin(t * 2.1);
+                  extraBob = Math.max(extraBob, 5.5 + lev * 10.5);
+                  tgtRot += Math.sin(t * 1.45) * 6.5;
+                  tgtSx -= lev * 0.03;
+                  tgtSy += lev * 0.04;
+                }
                 idleRef.current.noteAccum += dt;
-                if (idleRef.current.noteAccum >= 0.85 && pulse > 0.35) {
+                const nPer = r.tier === "hype" ? 0.55 : (r.tier === "calm" ? 1.15 : 0.8);
+                if (idleRef.current.noteAccum >= nPer && (pulse > 0.25 || isAmb)) {
                   idleRef.current.noteAccum = 0;
-                  emitFx(["♪", "♫", "♬", "✨"], 1);
+                  emitFx(r.fx || ["♪", "♫", "♬", "✨"], 1);
                 }
               } else {
                 const breath = Math.sin(t * (busy ? 5.2 : 2.7));
@@ -1660,9 +1757,10 @@
 
         const triggerDshAction = async (poseId, line, fxChars) => {
           setSubPop(""); setMenuOpen(false);
-          flashPose(poseId, 3400);
-          startAnim(poseId === "music" ? "sing" : "pat", 2.0, { jumpVy: 115 });
-          emitFx(fxChars || ["✨"], 3);
+          flashPose(poseId, 3800);
+          const isMusic = poseId === "music" || poseId === "music_sing" || poseId === "music_glow" || poseId === "music_chill";
+          startAnim(isMusic ? "sing" : "pat", isMusic ? 3.2 : 2.0, { jumpVy: poseId === "music_glow" ? 165 : 115 });
+          emitFx(fxChars || ["✨"], 4);
           flashBubble(line, 3400);
           try {
             await fetch("/gemini-pet/api/action", {
@@ -1671,6 +1769,21 @@
               body: JSON.stringify({ pose: poseId, line }),
             });
           } catch (_) {}
+        };
+
+        const cycleDshMusicDance = () => {
+          const md = musicDanceRef.current;
+          const idx = MUSIC_DANCE_ROUTINES.findIndex((r) => r.id === md.routine.id);
+          const nxt = MUSIC_DANCE_ROUTINES[(idx + 1) % MUSIC_DANCE_ROUTINES.length];
+          md.routine = nxt;
+          md.elapsed = 0;
+          md.dur = 5.5 + Math.random() * 2.5;
+          setDancePose(nxt.pose);
+          setDanceName(nxt.name);
+          flashPose(nxt.pose, 3600);
+          startAnim("sing", 3.0, { jumpVy: 145 });
+          emitFx(nxt.fx || ["♪", "♫"], 4);
+          flashBubble(`💃 切换听歌舞步：${nxt.name} ✨`, 2800);
         };
 
         const controlSysMedia = async (action) => {
@@ -1689,7 +1802,7 @@
         const imgRenderStyle = { imageRendering: "auto" };
         const effectivePose =
           !localPose && (musicHud.playing || liveCtxRef.current?.musicPlaying) && activityRef.current === "idle"
-            ? "music"
+            ? (dancePose || "music")
             : pose;
         const isBackOutfit = outfit === "angel_wings";
 
@@ -1949,14 +2062,16 @@
                       zIndex: 9180,
                     },
                   },
-                  h("button", { type: "button", className: "sgp-qbtn", onClick: () => triggerDshAction("music", "🎧 戴上星芒耳机听歌摇摆 ♪", ["♪", "♫"]) }, "🎧 听歌"),
+                  h("button", { type: "button", className: "sgp-qbtn", onClick: () => triggerDshAction("music", "🎧 戴上星芒耳机听歌摇摆 ♪", ["♪", "♫"]) }, "🎧 戴耳听歌"),
+                  h("button", { type: "button", className: "sgp-qbtn", onClick: () => triggerDshAction("music_sing", "🎤 举起星星麦副歌开唱！啦啦啦~ ♫✨", ["♪", "♫", "♡"]) }, "🎤 星星开唱"),
+                  h("button", { type: "button", className: "sgp-qbtn", onClick: () => triggerDshAction("music_glow", "🪄 双色荧光棒全开！疯狂打 Call ✨", ["★", "✦", "♫"]) }, "🪄 荧光打Call"),
+                  h("button", { type: "button", className: "sgp-qbtn", onClick: () => triggerDshAction("music_chill", "🎶 闭眼戴耳机陶醉听慢歌~ ♬", ["♬", "✨"]) }, "🎶 闭眼陶醉"),
                   h("button", { type: "button", className: "sgp-qbtn", onClick: () => triggerDshAction("code", "💻 陪主人敲代码中 ✨", ["★", "✨"]) }, "💻 敲代码"),
                   h("button", { type: "button", className: "sgp-qbtn", onClick: () => triggerDshAction("shy", "😳 呜哇…会脸红的啦 ♡", ["♡", "💗"]) }, "😳 害羞"),
                   h("button", { type: "button", className: "sgp-qbtn", onClick: () => triggerDshAction("curious", "🔍 举起放大镜找 Bug~", ["?", "✨"]) }, "🔍 侦探"),
                   h("button", { type: "button", className: "sgp-qbtn", onClick: () => triggerDshAction("yawn", "🥱 哈欠…记得休息哦", ["z", "Z"]) }, "🥱 哈欠"),
                   h("button", { type: "button", className: "sgp-qbtn", onClick: () => triggerDshAction("sulk", "💢 哼！快摸头哄我~", ["💢"]) }, "💢 撒娇"),
-                  h("button", { type: "button", className: "sgp-qbtn", onClick: () => { setSubPop(""); playQuickRps(""); } }, "✊ 猜拳"),
-                  h("button", { type: "button", className: "sgp-qbtn", onClick: () => { setSubPop(""); castQuickMagic(); } }, "🪄 魔术")
+                  h("button", { type: "button", className: "sgp-qbtn", onClick: () => { setSubPop(""); playQuickRps(""); } }, "✊ 猜拳")
                 )
               : null,
             subPop === "music" && !menuOpen
@@ -1973,7 +2088,7 @@
                       flexDirection: "column",
                       gap: "4px",
                       padding: "7px 8px",
-                      minWidth: "184px",
+                      minWidth: "194px",
                       borderRadius: "12px",
                       background: "rgba(252, 248, 255, 0.98)",
                       border: "1px solid rgba(139, 92, 246, 0.34)",
@@ -1981,8 +2096,12 @@
                       zIndex: 9180,
                     },
                   },
-                  h("div", { style: { fontSize: "11px", fontWeight: 700, color: "#5B21B6", textAlign: "center", maxWidth: "180px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } },
+                  h("div", { style: { fontSize: "11px", fontWeight: 700, color: "#5B21B6", textAlign: "center", maxWidth: "190px", overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } },
                     musicHud.playing ? `🎵 ${musicHud.trackName}` : (liveCtxRef.current?.trackTitle ? `🎧 ${liveCtxRef.current.trackTitle}` : "🎵 电脑音乐 & 放松氛围")),
+                  h("div", { style: { display: "flex", justifyContent: "space-between", alignItems: "center", gap: "4px", fontSize: "10.5px", color: "#6D28D9" } },
+                    h("span", { style: { overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" } }, `💃 ${danceName}`),
+                    h("button", { type: "button", className: "sgp-qbtn", onClick: cycleDshMusicDance, style: { background: "rgba(139,92,246,0.14)" } }, "🎲 换舞步")
+                  ),
                   h("div", { style: { display: "flex", justifyContent: "center", gap: "4px" } },
                     h("button", { type: "button", className: "sgp-qbtn", onClick: () => controlSysMedia("prev") }, "⏮"),
                     h("button", { type: "button", className: "sgp-qbtn", onClick: () => controlSysMedia("playpause") }, "⏯ 播放/停"),

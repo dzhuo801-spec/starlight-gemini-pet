@@ -41,10 +41,12 @@ if sys.platform == "win32":
 PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 try:
-    from win_media_core import MediaSensorService, send_media_key
+    from win_media_core import MediaSensorService, send_media_key, MUSIC_DANCE_ROUTINES, pick_next_music_dance
 except Exception:
     MediaSensorService = None
     send_media_key = None
+    MUSIC_DANCE_ROUTINES = [{"id": "head_nod", "name": "🎧 踩点轻点头", "pose": "music", "tier": "groove", "fx": ["♪", "♫"]}]
+    pick_next_music_dance = lambda *a, **k: MUSIC_DANCE_ROUTINES[0]
 
 FLOATING_PET_VERSION = "6.0.0"
 SPRITE_DIR = os.path.join(PLUGIN_ROOT, "assets", "sprites")
@@ -242,7 +244,7 @@ def load_telemetry_summary():
 
 TRANS_COLOR = "#010203"
 SIZES = [100, 125, 150, 175, 200, 230, 260, 300, 360, 420]
-ALL_POSES = ["idle", "pat", "poke", "eat", "sleep", "cheer", "music", "code", "shy", "curious", "yawn", "sulk"]
+ALL_POSES = ["idle", "pat", "poke", "eat", "sleep", "cheer", "music", "music_sing", "music_glow", "music_chill", "code", "shy", "curious", "yawn", "sulk"]
 ALL_OUTFITS = ["berry", "crown", "witch", "headphones", "foxmask", "halo", "goggles", "maid_ribbon", "beret", "flower_crown", "angel_wings"]
 
 TITLES = [
@@ -1493,6 +1495,12 @@ class FloatingGeminiPet:
         self.was_afk_sleeping = False
         self.music_note_accum = 0.0
         self.music_mood_accum = 0.0
+        self.music_dance = dict(MUSIC_DANCE_ROUTINES[0])
+        self.music_dance_start = time.time()
+        self.music_dance_until = time.time() + 5.8
+        self.music_hop_cd = 0.0
+        self.music_step_dir = 1.0
+        self.music_step_offset = 0.0
         self.media_sensor = None
         if MediaSensorService is not None:
             try:
@@ -2397,10 +2405,13 @@ class FloatingGeminiPet:
             out_m.add_command(label=f"{'✓ ' if self.outfit == oid else '   '}{nm}", command=lambda x=oid: self.equip_outfit(x))
         m.add_cascade(label=f"🎀 切换换装（已购 {len(owned)}/12）", menu=out_m)
 
-        # v6.0 Quick Action Wheel submenu (12 poses)
+        # v6.0 Quick Action Wheel submenu (15 poses)
         act_m = tk.Menu(m, tearoff=0)
         for p_id, p_lbl, p_msg in [
-            ("music", "🎧 听歌摇摆", "🎧 戴上星芒耳机摇摆起来~ ♫✨"),
+            ("music", "🎧 戴耳听歌摇摆", "🎧 戴上星芒耳机摇摆起来~ ♫✨"),
+            ("music_sing", "🎤 星星麦副歌开唱", "🎤 举起星星麦为你开唱！啦啦啦~ ♫✨"),
+            ("music_glow", "🪄 双色荧光棒打 Call", "🪄 左粉右金荧光棒全开！打 Call 啦 ✨"),
+            ("music_chill", "🎶 闭眼陶醉听慢歌", "🎶 闭上眼睛一起陶醉在旋律里~ ♬"),
             ("code", "💻 专注陪写代码", "💻 打开小本本陪主人敲代码 ✨"),
             ("shy", "😳 害羞捂脸", "😳 呜哇…别一直盯着人家看嘛 ♡"),
             ("curious", "🔍 侦探放大镜", "🔍 举起放大镜帮主人查 Bug~"),
@@ -2408,7 +2419,7 @@ class FloatingGeminiPet:
             ("sulk", "💢 鼓腮撒娇", "💢 哼！快摸摸头哄我嘛~"),
         ]:
             act_m.add_command(label=p_lbl, command=lambda pid=p_id, msg=p_msg: self.perform_quick_action(pid, msg))
-        m.add_cascade(label="🎭 快捷动作表演 (12姿)", menu=act_m)
+        m.add_cascade(label="🎭 快捷动作表演 (15姿)", menu=act_m)
 
         # v6.0 PC Music & Sensory submenu
         pr = self.st.get("preferences") or {}
@@ -2416,6 +2427,7 @@ class FloatingGeminiPet:
         snap = self.media_sensor.get_snapshot() if self.media_sensor else {}
         if snap.get("trackTitle"):
             mus_m.add_command(label=f"🎵 正在听：{snap['trackTitle'][:28]}", state="disabled")
+        mus_m.add_command(label=f"💃 切换听歌舞步（当前：{self.music_dance.get('name', '听歌')}）", command=self.cycle_music_dance)
         mus_m.add_command(label="⏮ 上一首 (系统媒体键)", command=lambda: self.send_sys_media("prev"))
         mus_m.add_command(label="⏯ 播放 / 暂停 (系统媒体键)", command=lambda: self.send_sys_media("playpause"))
         mus_m.add_command(label="⏭ 下一首 (系统媒体键)", command=lambda: self.send_sys_media("next"))
@@ -2512,12 +2524,35 @@ class FloatingGeminiPet:
     def perform_quick_action(self, pose_id, msg):
         self.sleeping = False
         self.sulking = False
-        self.set_pose(pose_id, 3.6)
-        self.trigger_anim("sing" if pose_id == "music" else "pat", 2.0)
-        self.jump_vy = 115.0
-        fx_map = {"music": ["♪", "♫", "✨"], "code": ["★", "✨"], "shy": ["♡", "💗"], "curious": ["?", "✨"], "yawn": ["z", "Z"], "sulk": ["💢"]}
-        self.spawn_particles(fx_map.get(pose_id, ["✨"]), count=4, rgb=0x8B5CF6)
+        self.set_pose(pose_id, 3.8)
+        anim_id = "sing" if pose_id in ("music", "music_sing", "music_glow", "music_chill") else "pat"
+        self.trigger_anim(anim_id, 2.8 if anim_id == "sing" else 2.0)
+        self.jump_vy = 150.0 if pose_id in ("music_glow", "music_sing") else 115.0
+        fx_map = {
+            "music": ["♪", "♫", "✨"], "music_sing": ["♪", "♫", "♡"],
+            "music_glow": ["★", "✦", "♫"], "music_chill": ["♬", "✨", "✧"],
+            "code": ["★", "✨"], "shy": ["♡", "💗"], "curious": ["?", "✨"],
+            "yawn": ["z", "Z"], "sulk": ["💢"],
+        }
+        rgb = 0xEC4899 if pose_id in ("music_sing", "music_glow") else 0x8B5CF6
+        self.spawn_particles(fx_map.get(pose_id, ["✨"]), count=5, rgb=rgb)
         self.say(msg, 3400)
+
+    def cycle_music_dance(self):
+        cur_id = self.music_dance.get("id", "")
+        idx = next((i for i, r in enumerate(MUSIC_DANCE_ROUTINES) if r["id"] == cur_id), -1)
+        nxt = dict(MUSIC_DANCE_ROUTINES[(idx + 1) % len(MUSIC_DANCE_ROUTINES)])
+        now = time.time()
+        self.music_dance = nxt
+        self.music_dance_start = now
+        self.music_dance_until = now + random.uniform(5.2, 7.8)
+        self.music_step_dir = random.choice([-1.0, 1.0])
+        self.sleeping = False
+        self.set_pose(nxt["pose"], 4.0)
+        self.trigger_anim("sing", 3.2)
+        self.jump_vy = 145.0
+        self.spawn_particles(nxt.get("fx", ["♪", "♫"]), count=5, rgb=0xEC4899)
+        self.say(f"💃 切换听歌舞步：{nxt['name']} ✨", 2800)
 
     def send_sys_media(self, action):
         if send_media_key is not None:
@@ -2696,28 +2731,113 @@ class FloatingGeminiPet:
                 el = now - self.patrol_state_start
                 target_rot += math.sin(el * 9.0) * 5.5
         else:
-            # v6.0 Real-Time CoreAudio Music Beat Dance + 12 Autonomous Idle Micro-Animations
+            # v6.0 Real-Time CoreAudio 8-Routine Music Dance Choreography + 12 Autonomous Idle Micro-Animations
             prefs = self.st.get("preferences") or {}
             snap = self.media_sensor.get_snapshot() if self.media_sensor else {}
             m_playing = bool(snap.get("musicPlaying")) and bool(prefs.get("musicSync", True))
+            music_poses = ("music", "music_sing", "music_glow", "music_chill")
             if m_playing and not self.sleeping and not self.dragging:
                 sens = prefs.get("beatSensitivity", "normal")
-                mul = 1.55 if sens == "party" else (0.62 if sens == "soft" else 1.0)
+                mul = 1.50 if sens == "party" else (0.62 if sens == "soft" else 1.0)
                 peak = float(snap.get("audioPeak", 0.0))
                 beat = float(snap.get("beatPulse", 0.0))
-                bpm = max(70, min(180, int(snap.get("beatBpmEst", 110))))
-                wave = (0.5 + 0.5 * math.sin(now * (bpm / 60.0) * math.pi * 2.0)) ** 2
-                energy = max(beat, peak * 1.15, wave * 0.35) * mul
-                extra_bob = max(extra_bob, min(20.0, energy * 14.0))
-                target_rot += math.sin(now * (bpm / 60.0) * math.pi) * 7.8 * mul
-                target_sx *= (1.0 + (0.4 - min(1.0, energy)) * 0.09)
-                target_sy *= (1.0 + (min(1.0, energy) - 0.4) * 0.11)
-                if self.pose_until <= 0 and not self.active_job and self.pose != "music":
-                    self.pose = "music"
+                bpm = max(72, min(178, int(snap.get("beatBpmEst", 112))))
+                bps = bpm / 60.0
+                beat_phase = now * bps * math.pi * 2.0
+                wave = (0.5 + 0.5 * math.sin(beat_phase)) ** 2
+                raw_energy = min(1.0, max(beat, peak * 1.15, wave * 0.38))
+                energy = min(1.45, raw_energy * mul)
+
+                if self.music_hop_cd > 0.0:
+                    self.music_hop_cd = max(0.0, self.music_hop_cd - dt)
+                if now >= self.music_dance_until:
+                    pick_e = max(0.55, raw_energy) if sens == "party" else (0.12 if sens == "soft" else raw_energy)
+                    self.music_dance = dict(pick_next_music_dance(self.music_dance.get("id", ""), energy=pick_e, is_ambient=(sens == "soft" and peak < 0.14)))
+                    self.music_dance_start = now
+                    self.music_dance_until = now + random.uniform(4.8, 7.6)
+                    self.music_step_dir = random.choice([-1.0, 1.0])
+                    self.facing = 1.0
+
+                rid = self.music_dance.get("id", "head_nod")
+                el = now - self.music_dance_start
+                if rid == "head_nod":
+                    nod = abs(math.sin(beat_phase * 0.5)) ** 1.6
+                    extra_bob = max(extra_bob, min(18.0, nod * 10.5 * mul))
+                    target_rot += math.sin(beat_phase * 0.5) * 6.8 * mul
+                    target_sx *= (1.0 + (0.45 - nod) * 0.095)
+                    target_sy *= (1.0 + (nod - 0.45) * 0.115)
+                elif rid == "sway_groove":
+                    sw = math.sin(beat_phase * 0.25)
+                    target_rot += sw * 13.0 * mul
+                    extra_bob = max(extra_bob, abs(math.cos(beat_phase * 0.5)) * 7.5 * mul)
+                    target_sx *= (1.0 - abs(sw) * 0.04)
+                    target_sy *= (1.0 + abs(sw) * 0.05)
+                elif rid == "side_step":
+                    step_osc = math.sin(beat_phase * 0.25)
+                    step_hop = abs(math.sin(beat_phase * 0.5))
+                    self.facing = 1.0 if (step_osc * self.music_step_dir) >= 0 else -1.0
+                    extra_bob = max(extra_bob, step_hop * 12.0 * mul)
+                    target_rot += math.sin(beat_phase * 0.5) * 8.5 * mul
+                    target_sx *= (1.0 + (0.4 - step_hop) * 0.07)
+                    target_sy *= (1.0 + (step_hop - 0.4) * 0.09)
+                    # Subtle ±26px rhythmic side-step sway within visible bounds
+                    vx, _vy, vw, _vh = self.cached_bounds
+                    self.music_step_offset = step_osc * 26.0 * self.music_step_dir
+                    self.win_x = max(vx, min(vx + vw - self.win_width(), int(round(self.base_x + self.music_step_offset))))
+                elif rid == "hop_bounce":
+                    pulse = abs(math.sin(beat_phase * 0.5))
+                    extra_bob = max(extra_bob, pulse * 14.5 * mul)
+                    target_rot += math.sin(beat_phase * 0.5) * 9.5 * mul
+                    target_sx *= (1.0 + (0.35 - pulse) * 0.11)
+                    target_sy *= (1.0 + (pulse - 0.35) * 0.13)
+                    if self.jump_y <= 0.0 and self.music_hop_cd <= 0.0 and (beat > 0.48 or pulse > 0.92):
+                        self.jump_vy = 150.0 + min(55.0, energy * 40.0)
+                        self.music_hop_cd = max(0.48, 1.0 / bps)
+                elif rid == "glow_cheer":
+                    cw = math.sin(beat_phase)
+                    pump = abs(math.sin(beat_phase * 0.5))
+                    target_rot += cw * 12.5 * mul
+                    extra_bob = max(extra_bob, pump * 14.0 * mul)
+                    target_sx *= (1.0 - pump * 0.06)
+                    target_sy *= (1.0 + pump * 0.09)
+                    self.facing = 1.0 if math.sin(beat_phase * 0.18) >= 0 else -1.0
+                elif rid == "idol_spin":
+                    prog = (el % 2.4) / 2.4
+                    self.facing = 1.0 if prog < 0.5 else -1.0
+                    target_rot += math.sin(prog * math.pi * 2.0) * 14.0 * mul
+                    extra_bob = max(extra_bob, math.sin(prog * math.pi) * 15.5 * mul)
+                    target_sx *= (1.0 - math.sin(prog * math.pi) * 0.08)
+                    target_sy *= (1.0 + math.sin(prog * math.pi) * 0.11)
+                elif rid == "chorus_sing":
+                    sway = math.sin(beat_phase * 0.35)
+                    passion = (0.5 + 0.5 * math.sin(beat_phase * 0.5)) ** 2
+                    target_rot += sway * 10.5 * mul
+                    extra_bob = max(extra_bob, passion * 11.0 * mul)
+                    target_sy *= (1.0 + passion * 0.09)
+                    target_sx *= (1.0 - passion * 0.06)
+                else:
+                    # chill_float
+                    lev = 0.5 + 0.5 * math.sin(now * 2.1)
+                    extra_bob = max(extra_bob, 5.5 + lev * 10.5)
+                    target_rot += math.sin(now * 1.45) * 6.5
+                    target_sx *= (1.0 - lev * 0.03)
+                    target_sy *= (1.0 + lev * 0.04)
+
+                if rid != "side_step" and abs(self.music_step_offset) > 0.5:
+                    self.music_step_offset *= max(0.0, 1.0 - dt * 8.0)
+                    vx, _vy, vw, _vh = self.cached_bounds
+                    self.win_x = max(vx, min(vx + vw - self.win_width(), int(round(self.base_x + self.music_step_offset))))
+
+                want_pose = self.music_dance.get("pose", "music")
+                if self.pose_until <= 0 and not self.active_job and self.pose != want_pose and want_pose in self.sprites:
+                    self.pose = want_pose
                 self.music_note_accum += dt
-                if self.music_note_accum >= (0.55 if sens == "party" else 0.95) and (beat > 0.35 or peak > 0.14):
+                tier = self.music_dance.get("tier", "groove")
+                n_period = 0.52 if tier == "hype" else (1.10 if tier == "calm" else 0.78)
+                if self.music_note_accum >= (n_period * 0.72 if sens == "party" else n_period) and (beat > 0.30 or peak > 0.12):
                     self.music_note_accum = 0.0
-                    self.spawn_particles(["♪", "♫", "♬", "✨"], count=1, rgb=random.choice([0xEC4899, 0x8B5CF6, 0xD97706]))
+                    fx_pool = self.music_dance.get("fx") or ["♪", "♫", "♬", "✨"]
+                    self.spawn_particles(fx_pool, count=1, rgb=random.choice([0xEC4899, 0x8B5CF6, 0xD97706]))
                 self.music_mood_accum += dt
                 if self.music_mood_accum >= 90.0:
                     self.music_mood_accum = 0.0
@@ -2726,10 +2846,14 @@ class FloatingGeminiPet:
                 if tr_t and tr_t != self.last_track_announced:
                     self.last_track_announced = tr_t
                     if not self.bubble_text:
-                        self.say(f"🎵 正在听：《{tr_t[:24]}》~ 跟着踩点摇摆 ♪", 3600)
+                        self.say(f"🎵 正在听：《{tr_t[:24]}》~ {self.music_dance.get('name', '跟着踩点摇摆')} ♪", 3600)
             else:
-                if self.pose == "music" and self.pose_until <= 0 and not self.sleeping:
+                if abs(self.music_step_offset) > 0.5:
+                    self.music_step_offset = 0.0
+                    self.win_x = int(self.base_x)
+                if self.pose in music_poses and self.pose_until <= 0 and not self.sleeping:
                     self.pose = "idle"
+                    self.facing = 1.0
                 # Gentle living breathing + 12 autonomous idle micro-animations
                 breath = math.sin(now * (1.7 if self.sleeping else 2.8))
                 target_sx *= (1.0 - breath * (0.020 if self.sleeping else 0.015))

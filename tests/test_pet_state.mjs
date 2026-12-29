@@ -48,7 +48,7 @@ test("migrates v5.2 Lv.12 save to schemaVersion 4 with zero loss and valid Lv.12
   assert.equal(st.inventory.coffee, 4);
   assert.equal(st.stats.pats, 88);
   assert.equal(mod.LEVEL_TITLES.length, 30);
-  assert.equal(mod.POSES.length, 12);
+  assert.equal(mod.POSES.length, 15);
   assert.equal(mod.OUTFIT_IDS.length, 12);
   assert.equal(mod.KEEPSAKE_CATALOG.length, 16);
   assert.equal(mod.ACHIEVEMENT_CATALOG.length, 18);
@@ -163,6 +163,36 @@ test("achievement claim grants reward once and rejects double-claim", () => {
 
   const c2 = mod.claimAchievement(unlockedAch.id);
   assert.equal(c2.ok, false);
+});
+
+test("music choreography exposes 4 music poses and 8 energy-aware dance routines without immediate repeats", () => {
+  for (const p of ["music", "music_sing", "music_glow", "music_chill"]) {
+    assert.ok(mod.POSES.includes(p), `Missing music pose: ${p}`);
+  }
+  assert.ok(Array.isArray(mod.MUSIC_DANCE_ROUTINES), "MUSIC_DANCE_ROUTINES missing");
+  assert.equal(mod.MUSIC_DANCE_ROUTINES.length, 8);
+  for (const r of mod.MUSIC_DANCE_ROUTINES) {
+    assert.ok(r.id && r.name && r.pose && r.tier);
+    assert.ok(mod.POSES.includes(r.pose), `Routine ${r.id} references unknown pose ${r.pose}`);
+  }
+
+  // Never immediately repeats current routine
+  for (let i = 0; i < 20; i++) {
+    const next = mod.pickNextMusicDance("head_nod", 0.3, false);
+    assert.notEqual(next.id, "head_nod");
+  }
+  // Ambient / calm energy chooses calm/groove routines
+  const calmSet = new Set(["chill_float", "sway_groove", "head_nod", "chorus_sing"]);
+  for (let i = 0; i < 20; i++) {
+    const r = mod.pickNextMusicDance("sway_groove", 0.08, true);
+    assert.ok(calmSet.has(r.id), `Unexpected ambient routine: ${r.id}`);
+  }
+  // High-energy beat selects hype/energetic routines
+  const hypeSet = new Set(["glow_cheer", "hop_bounce", "idol_spin", "chorus_sing", "side_step"]);
+  for (let i = 0; i < 20; i++) {
+    const r = mod.pickNextMusicDance("glow_cheer", 0.75, false);
+    assert.ok(hypeSet.has(r.id), `Unexpected hype routine: ${r.id}`);
+  }
 });
 
 test.after(() => {

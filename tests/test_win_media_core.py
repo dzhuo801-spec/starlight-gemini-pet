@@ -108,6 +108,24 @@ class TestWinMediaCore(unittest.TestCase):
             svc._consume_cmd_file()
             self.assertEqual(called, [], "Stale music_cmd.json must not be replayed on startup")
 
+    def test_music_dance_choreography_picker(self):
+        self.assertTrue(hasattr(wmc, "MUSIC_DANCE_ROUTINES"))
+        self.assertEqual(len(wmc.MUSIC_DANCE_ROUTINES), 8)
+        valid_poses = {"music", "music_sing", "music_glow", "music_chill"}
+        for r in wmc.MUSIC_DANCE_ROUTINES:
+            self.assertIn(r["pose"], valid_poses)
+        for _ in range(20):
+            nxt = wmc.pick_next_music_dance("head_nod", energy=0.32, is_ambient=False)
+            self.assertNotEqual(nxt["id"], "head_nod")
+        calm_ids = {"chill_float", "sway_groove", "head_nod", "chorus_sing"}
+        for _ in range(20):
+            nxt = wmc.pick_next_music_dance("chill_float", energy=0.05, is_ambient=True)
+            self.assertIn(nxt["id"], calm_ids)
+        hype_ids = {"glow_cheer", "hop_bounce", "idol_spin", "chorus_sing", "side_step"}
+        for _ in range(20):
+            nxt = wmc.pick_next_music_dance("glow_cheer", energy=0.78, is_ambient=False)
+            self.assertIn(nxt["id"], hype_ids)
+
 
 if __name__ == "__main__":
     unittest.main()
