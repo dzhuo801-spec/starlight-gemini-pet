@@ -300,7 +300,7 @@ DEFAULT_FLOATING = {
 
 def default_state():
     return {
-        "schemaVersion": 3,
+        "schemaVersion": 4,
         "hunger": 82, "mood": 86, "energy": 92, "level": 1, "xp": 10, "coins": 120,
         "spriteStyle": "original",
         "outfit": "classic", "unlockedOutfits": ["classic"], "unlockedToys": ["yarn", "wand"],
@@ -309,7 +309,9 @@ def default_state():
         "displayMode": "full",
         "layout": {"scale": 100, "posX": 50, "posY": 0, "corner": "center", "opacity": 100},
         "floating": dict(DEFAULT_FLOATING),
-        "fieldTimestamps": {"spriteStyle": 0, "outfit": 0, "floating": 0},
+        "preferences": {"sceneAwareness": True, "musicSync": True, "beatSensitivity": "normal", "autoIdleActions": True},
+        "music": {"folders": [], "volume": 0.7, "playMode": "list", "favorites": [], "ambientPreset": "off"},
+        "fieldTimestamps": {"spriteStyle": 0, "outfit": 0, "floating": 0, "preferences": 0, "music": 0},
         "stats": {"pats": 0, "pokes": 0, "feeds": 0, "maxCombo": 0, "focusMins": 0, "jobsDone": 0, "coinsEarned": 120},
     }
 
@@ -326,10 +328,10 @@ def load_global_state():
                 if isinstance(data.get("floating"), dict):
                     fl.update(data["floating"])
                 st["floating"] = fl
-                ft = {"spriteStyle": 0, "outfit": 0, "floating": 0}
+                ft = {"spriteStyle": 0, "outfit": 0, "floating": 0, "preferences": 0, "music": 0}
                 if isinstance(data.get("fieldTimestamps"), dict):
-                    for k in ("spriteStyle", "outfit", "floating"):
-                        ft[k] = int(data["fieldTimestamps"].get(k) or 0)
+                    for k, v in data["fieldTimestamps"].items():
+                        ft[k] = int(v or 0)
                 st["fieldTimestamps"] = ft
                 inv = dict(default_state()["inventory"])
                 if isinstance(data.get("inventory"), dict):

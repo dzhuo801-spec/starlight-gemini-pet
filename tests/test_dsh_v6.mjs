@@ -51,10 +51,21 @@ async function invokeRoute(routes, urlPath, method = "GET", headers = {}, bodyOb
   assert.ok(r, `Route not registered: ${pathname}`);
 
   const rawBody = bodyObj ? Buffer.from(JSON.stringify(bodyObj), "utf8") : Buffer.alloc(0);
+  const listeners = {};
   const req = {
     method,
     url: urlPath,
     headers,
+    on(ev, fn) {
+      (listeners[ev] ||= []).push(fn);
+      if (ev === "end") {
+        queueMicrotask(() => {
+          if (rawBody.length) (listeners.data || []).forEach((cb) => cb(rawBody));
+          (listeners.end || []).forEach((cb) => cb());
+        });
+      }
+      return req;
+    },
     [Symbol.asyncIterator]: async function* () {
       if (rawBody.length) yield rawBody;
     },
@@ -127,6 +138,37 @@ test("DSH host v6 serves music list, Range 206 streaming, 403 on path traversal,
   assert.equal(JSON.parse(gRes.body.toString("utf8")).ok, true);
   const cRes = await invokeRoute(routes, "/gemini-pet/api/checkin", "POST", {}, {});
   assert.equal(JSON.parse(cRes.body.toString("utf8")).ok, true);
+
+  // Finding #2: /music/control MUST reject arbitrary client-supplied filePath and unvalidated play ops
+  const badCtrl = await invokeRoute(routes, "/gemini-pet/api/music/control", "POST", {}, {
+    op: "play",
+    filePath: "C:\\Windows\\System32\\evil.mp3",
+    trackId: "../../evil",
+  });
+  assert.equal(badCtrl.statusCode, 403, "Unvalidated /music/control play must return 403");
+
+  // Finding #4: Lv.12 user patting in DSH with enough XP must advance to Lv.13 (not stuck at Lv.12!)
+  const curSave = JSON.parse(fs.readFileSync(path.join(tmpData, "pet_state.json"), "utf8"));
+  curSave.level = 12;
+  curSave.xp = 460; // xpNeeded(12) = 80 + 11*35 = 465, +8 from pat -> Lv.13!
+  fs.writeFileSync(path.join(tmpData, "pet_state.json"), JSON.stringify(curSave), "utf8");
+  const patRes = await invokeRoute(routes, "/gemini-pet/api/pat", "POST", {}, {});
+  const patData = JSON.parse(patRes.body.toString("utf8"));
+  assert.equal(patData.state.level, 13, `Expected DSH pat to level up Lv.12 -> Lv.13, got Lv.${patData.state.level}`);
+
+  // Finding #3: dsh/index.mjs must import ensureDataDir so emitPanelSignal writes dsh_panel_signal.json
+  const dshIndexSrc = fs.readFileSync(path.resolve("e:/gemini ai/协作/starlight-gemini-pet-plugin/dsh/index.mjs"), "utf8");
+  assert.ok(dshIndexSrc.includes("ensureDataDir"), "dsh/index.mjs must import ensureDataDir");
+});
+
+test("v6 hygiene: floating-pet preserves v4 fieldTimestamps & gemini_pet.html uses local calendar todayStr", () => {
+  // Finding #6: floating-pet.pyw must preserve preferences & music fieldTimestamps
+  const fpSrc = fs.readFileSync(path.resolve("e:/gemini ai/协作/starlight-gemini-pet-plugin/bin/floating-pet.pyw"), "utf8");
+  assert.ok(fpSrc.includes('"preferences": 0') && fpSrc.includes('"music": 0'), "floating-pet.pyw must preserve preferences & music fieldTimestamps");
+
+  // Finding #8: gemini_pet.html todayStr() must use local calendar date (not UTC toISOString)
+  const htmlSrc = fs.readFileSync(path.resolve("e:/gemini ai/协作/starlight-gemini-pet-plugin/app/pet-mcp-app.html"), "utf8");
+  assert.ok(!htmlSrc.includes('const todayStr = () => new Date().toISOString().slice(0, 10)'), "todayStr() must use local date, not UTC toISOString()");
 });
 
 test("dsh/client.js parses cleanly and declares ASSET_VER 600 and persistent postMessage audio bridge", () => {

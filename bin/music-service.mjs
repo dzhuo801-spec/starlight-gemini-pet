@@ -307,6 +307,42 @@ export function sendJukeboxCommand(cmd) {
   return { ok: true, queued: payload };
 }
 
+function versionLessThan(a, b) {
+  const pa = String(a || "0.0.0").split(".").map((n) => parseInt(n, 10) || 0);
+  const pb = String(b || "0.0.0").split(".").map((n) => parseInt(n, 10) || 0);
+  for (let i = 0; i < 3; i++) {
+    if ((pa[i] || 0) < (pb[i] || 0)) return true;
+    if ((pa[i] || 0) > (pb[i] || 0)) return false;
+  }
+  return false;
+}
+
+export function replaceOldFloatingPetIfNeeded(targetVersion = "6.0.0") {
+  const rt = isFloatingPetRunning();
+  if (!rt.running || !rt.pid || !versionLessThan(rt.version, targetVersion)) return false;
+  try {
+    process.kill(rt.pid);
+  } catch (_) {}
+  // Wait synchronously up to 1.5s for old PID to exit cleanly so new single-instance check never races!
+  const deadline = Date.now() + 1500;
+  const sab = new SharedArrayBuffer(4);
+  const ia = new Int32Array(sab);
+  while (Date.now() < deadline && isPidAlive(rt.pid)) {
+    try { Atomics.wait(ia, 0, 0, 50); } catch (_) { break; }
+  }
+  return true;
+}
+
+export function buildValidatedQueue(folders = null) {
+  const roots = resolveAllowedRoots(folders);
+  const rawTracks = [];
+  for (const root of roots) {
+    walkAudioFiles(root, root, 0, 4, rawTracks, 400);
+  }
+  rawTracks.sort((a, b) => a.name.localeCompare(b.name, "zh-CN"));
+  return rawTracks.map((t) => ({ id: t.id, name: t.name, filePath: t._realPath }));
+}
+
 export function sendSystemMediaControl(action) {
   const act = String(action || "playpause").toLowerCase();
   if (!["prev", "playpause", "next", "stop"].includes(act)) {

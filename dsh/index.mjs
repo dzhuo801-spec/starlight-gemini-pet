@@ -28,7 +28,9 @@ import {
   GLOBAL_DATA_DIR,
   STATE_FILE,
   POSES,
+  ensureDataDir,
   getLevelTitle,
+  applyXpGain,
   readState,
   writeState,
   pullGacha,
@@ -38,10 +40,12 @@ import {
 import {
   scanMusicLibrary,
   resolveTrackPath,
+  buildValidatedQueue,
   updateMusicFolders,
   readLiveContext,
   sendSystemMediaControl,
   sendJukeboxCommand,
+  replaceOldFloatingPetIfNeeded,
 } from "../bin/music-service.mjs";
 
 export const name = "dsh-starlight-gemini-pet";
@@ -92,12 +96,14 @@ function controlFloatingDesktopPet(opts = {}) {
   if (!fs.existsSync(scriptPath)) {
     return { ok: false, message: `Missing floating pet script at ${scriptPath}` };
   }
+  replaceOldFloatingPetIfNeeded("6.0.0");
   try {
     const cmd = process.platform === "win32" ? "pythonw" : "python3";
     const child = spawn(cmd, [scriptPath, `--anchor=${nextFl.anchor}`], {
       detached: true,
       stdio: "ignore",
       windowsHide: false,
+      env: { ...process.env, GEMINI_PET_DATA_DIR: GLOBAL_DATA_DIR },
     });
     child.unref();
     return { ok: true, enabled: true, anchor: nextFl.anchor, state: saved, message: "已启动桌面透明悬浮挂件！" };
@@ -644,15 +650,10 @@ export function apply(ctx, config = {}) {
           cur.lastInteractAt = Date.now();
           cur.mood = Math.min(100, (cur.mood || 0) + (cur.hunger < 10 || cur.energy < 10 ? 2 : 6));
           cur.coins = (cur.coins || 0) + 3;
-          cur.xp = (cur.xp || 0) + 9;
           cur.stats = cur.stats || {};
           cur.stats.pats = (cur.stats.pats || 0) + 1;
           cur.stats.coinsEarned = (cur.stats.coinsEarned || 0) + 3;
-          const need = 80 + ((cur.level || 1) - 1) * 35;
-          if (cur.xp >= need && (cur.level || 1) < 12) {
-            cur.xp -= need;
-            cur.level = (cur.level || 1) + 1;
-          }
+          applyXpGain(cur, 9);
           const saved = writeState(cur, false);
           const line = wasSulking
             ? "哼…看在摸头这么温柔的份上，原谅你啦 ♡ (+3🪙)"
@@ -713,10 +714,10 @@ export function apply(ctx, config = {}) {
           const cur = readState();
           cur.sulking = false;
           cur.coins = (cur.coins || 0) + coins;
-          cur.xp = (cur.xp || 0) + 12;
           cur.mood = Math.min(100, (cur.mood || 80) + 8);
           cur.stats = cur.stats || {};
           cur.stats.coinsEarned = (cur.stats.coinsEarned || 0) + coins;
+          applyXpGain(cur, 12);
           const saved = writeState(cur, false);
           setBubble(line, pose, 3800);
           return sendJson(res, 200, { ok: true, outcome, userChoice: u, petChoice: p, coins, line, state: saved });
@@ -741,10 +742,10 @@ export function apply(ctx, config = {}) {
           if (roll < 0.5) {
             const bonus = 15 + Math.floor(Math.random() * 26);
             cur.coins = (cur.coins || 0) + bonus;
-            cur.xp = (cur.xp || 0) + 14;
             cur.mood = Math.min(100, (cur.mood || 80) + 12);
             cur.stats = cur.stats || {};
             cur.stats.coinsEarned = (cur.stats.coinsEarned || 0) + bonus;
+            applyXpGain(cur, 14);
             line = `🪄 星光变魔术！变出 +${bonus}🪙 闪亮星币雨 ✨`;
           } else {
             const snacks = [["candy", "⭐星芒糖"], ["fish", "🐟小鱼干"], ["daifuku", "🍓草莓大福"], ["boba", "🧋星云奶茶"]];
@@ -752,8 +753,8 @@ export function apply(ctx, config = {}) {
             cur.inventory = cur.inventory || {};
             cur.inventory[sid] = (cur.inventory[sid] || 0) + 1;
             cur.coins = (cur.coins || 0) + 6;
-            cur.xp = (cur.xp || 0) + 14;
             cur.mood = Math.min(100, (cur.mood || 80) + 14);
+            applyXpGain(cur, 14);
             pose = "eat";
             line = `🪄 叮咚！从星光帽里变出「${sname}」+6🪙 ✨`;
           }
@@ -777,9 +778,9 @@ export function apply(ctx, config = {}) {
           cur.energy = Math.max(0, (cur.energy || 80) - 8);
           cur.mood = Math.min(100, (cur.mood || 80) + 16);
           cur.coins = (cur.coins || 0) + 12;
-          cur.xp = (cur.xp || 0) + 16;
           cur.stats = cur.stats || {};
           cur.stats.coinsEarned = (cur.stats.coinsEarned || 0) + 12;
+          applyXpGain(cur, 16);
           const saved = writeState(cur, false);
           const line = "🎤 ♪ 啦啦啦~ 星芒异瞳为你打 call！心情 +16% · +12🪙 ♫✨";
           setBubble(line, "cheer", 4200);
@@ -914,7 +915,32 @@ export function apply(ctx, config = {}) {
           if (body.action && ["prev", "playpause", "next", "stop"].includes(body.action)) {
             return sendJson(res, 200, sendSystemMediaControl(body.action));
           }
-          return sendJson(res, 200, sendJukeboxCommand(body));
+          const op = String(body.op || "").toLowerCase();
+          if (op === "play") {
+            const resolved = resolveTrackPath(body.trackId);
+            if (!resolved.ok || !resolved.filePath) {
+              return sendJson(res, 403, { ok: false, error: resolved.error || "Forbidden track" });
+            }
+            const queue = buildValidatedQueue();
+            const st = readState();
+            return sendJson(
+              res,
+              200,
+              sendJukeboxCommand({
+                op: "play",
+                trackId: resolved.id,
+                trackName: resolved.name,
+                filePath: resolved.filePath,
+                volume: typeof body.volume === "number" ? body.volume : st.music?.volume ?? 0.7,
+                playMode: ["list", "loop", "shuffle"].includes(body.playMode) ? body.playMode : st.music?.playMode || "list",
+                queue,
+              })
+            );
+          }
+          if (["toggle", "pause", "resume", "stop", "next", "prev", "volume"].includes(op)) {
+            return sendJson(res, 200, sendJukeboxCommand({ op, volume: typeof body.volume === "number" ? body.volume : undefined }));
+          }
+          return sendJson(res, 400, { ok: false, error: "Unsupported music control command" });
         },
       }),
       ctx.webServer.register({

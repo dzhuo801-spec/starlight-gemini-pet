@@ -84,6 +84,30 @@ class TestWinMediaCore(unittest.TestCase):
         afk = wmc.get_afk_seconds()
         self.assertGreaterEqual(afk, 0)
 
+    def test_win32_pid_alive_does_not_terminate_self(self):
+        # Finding #1: checking liveness on Windows MUST NEVER call os.kill(pid, 0) (which kills the process!)
+        self.assertTrue(hasattr(wmc, "is_pid_alive_safe"), "Missing safe Win32 liveness helper")
+        self.assertTrue(wmc.is_pid_alive_safe(os.getpid()))
+        self.assertFalse(wmc.is_pid_alive_safe(0))
+        self.assertFalse(wmc.is_pid_alive_safe(-1))
+        daemon_src = open(
+            os.path.join(os.path.dirname(__file__), "..", "bin", "win_sensor_daemon.pyw"),
+            "r", encoding="utf-8"
+        ).read()
+        self.assertNotIn("os.kill(", daemon_src, "win_sensor_daemon.pyw must not use os.kill on Windows")
+
+    def test_stale_music_cmd_not_replayed_on_startup(self):
+        # Finding #7: pre-existing stale music_cmd.json from prior session must not replay on MediaSensorService boot
+        with tempfile.TemporaryDirectory() as td:
+            cmd_path = os.path.join(td, "music_cmd.json")
+            with open(cmd_path, "w", encoding="utf-8") as f:
+                json.dump({"op": "play", "filePath": "C:\\nonexistent.mp3", "ts": 1000}, f)
+            svc = wmc.MediaSensorService(data_dir=td)
+            called = []
+            svc.player.handle_command = lambda c: called.append(c)
+            svc._consume_cmd_file()
+            self.assertEqual(called, [], "Stale music_cmd.json must not be replayed on startup")
+
 
 if __name__ == "__main__":
     unittest.main()

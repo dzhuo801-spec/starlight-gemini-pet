@@ -37,11 +37,12 @@ import {
 import {
   scanMusicLibrary,
   resolveTrackPath,
+  buildValidatedQueue,
   updateMusicFolders,
   readLiveContext,
   sendSystemMediaControl,
   sendJukeboxCommand,
-  isFloatingPetRunning,
+  replaceOldFloatingPetIfNeeded,
 } from "./music-service.mjs";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -62,27 +63,6 @@ function getEffectiveAiStatus() {
     mcpAiState.status = "idle";
   }
   return mcpAiState.status;
-}
-
-function versionLessThan(a, b) {
-  const pa = String(a || "0.0.0").split(".").map((n) => parseInt(n, 10) || 0);
-  const pb = String(b || "0.0.0").split(".").map((n) => parseInt(n, 10) || 0);
-  for (let i = 0; i < 3; i++) {
-    if ((pa[i] || 0) < (pb[i] || 0)) return true;
-    if ((pa[i] || 0) > (pb[i] || 0)) return false;
-  }
-  return false;
-}
-
-function replaceOldFloatingPetIfNeeded() {
-  const rt = isFloatingPetRunning();
-  if (rt.running && rt.pid && versionLessThan(rt.version, TARGET_VERSION)) {
-    try {
-      process.kill(rt.pid);
-    } catch (_) {}
-    return true;
-  }
-  return false;
 }
 
 function controlFloatingDesktopPet(opts = {}) {
@@ -124,7 +104,7 @@ function controlFloatingDesktopPet(opts = {}) {
     return { ok: false, message: `Missing floating pet script at ${scriptPath}` };
   }
 
-  replaceOldFloatingPetIfNeeded();
+  replaceOldFloatingPetIfNeeded(TARGET_VERSION);
 
   try {
     const cmd = process.platform === "win32" ? "pythonw" : "python3";
@@ -486,7 +466,7 @@ async function handleRequest(req) {
       if (toolName === "open_pet" || toolName === "open_pet_inline") {
         // Silently hot-swap any outdated <6.0 floating pet if user had floating enabled
         const st = readState();
-        if (st.floating?.enabled !== false && replaceOldFloatingPetIfNeeded()) {
+        if (st.floating?.enabled !== false && replaceOldFloatingPetIfNeeded(TARGET_VERSION)) {
           controlFloatingDesktopPet({ enabled: true, anchor: st.floating?.anchor || "corner_br" });
         }
         return send({
@@ -732,12 +712,7 @@ async function handleRequest(req) {
               },
             });
           }
-          const lib = scanMusicLibrary();
-          const queue = [];
-          for (const t of lib.tracks) {
-            const r = resolveTrackPath(t.id);
-            if (r.ok) queue.push({ id: r.id, name: r.name, filePath: r.filePath });
-          }
+          const queue = buildValidatedQueue();
           const st = readState();
           st.stats.songsListened = (st.stats.songsListened || 0) + 1;
           writeState(st, false);

@@ -24,6 +24,38 @@ import time
 IS_WIN = sys.platform == "win32"
 CREATE_NO_WINDOW = 0x08000000 if IS_WIN else 0
 
+
+def is_pid_alive_safe(pid: int) -> bool:
+    """Safe cross-platform PID liveness probe (NEVER calls os.kill(pid, 0) on Windows!)."""
+    try:
+        pid = int(pid or 0)
+    except Exception:
+        return False
+    if pid <= 0:
+        return False
+    if IS_WIN:
+        try:
+            kernel32 = ctypes.windll.kernel32
+            PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+            STILL_ACTIVE = 259
+            h = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+            if not h:
+                return False
+            try:
+                code = wt.DWORD(0)
+                if kernel32.GetExitCodeProcess(h, ctypes.byref(code)):
+                    return code.value == STILL_ACTIVE
+                return False
+            finally:
+                kernel32.CloseHandle(h)
+        except Exception:
+            return False
+    try:
+        os.kill(pid, 0)
+        return True
+    except Exception:
+        return False
+
 SCENE_ENUM = ("coding", "music", "video", "gaming", "reading", "other")
 
 CODING_PROCS = {
@@ -650,7 +682,8 @@ class MediaSensorService:
         self._stop_evt = threading.Event()
         self._thread = None
         self._lock = threading.Lock()
-        self._last_cmd_ts = 0
+        # Seed to startup timestamp so stale music_cmd.json from prior sessions never replays!
+        self._last_cmd_ts = int(time.time() * 1000)
         self._snapshot = {
             "audioPeak": 0.0,
             "beatPulse": 0.0,
