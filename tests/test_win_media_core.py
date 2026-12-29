@@ -223,6 +223,9 @@ class TestWinMediaCore(unittest.TestCase):
         # GDI+ Microsoft YaHei UI cannot render supplementary-plane emoji (🎵/💃) or U+23ED-23F8 (⏮/⏸/⏭) -> renders □ tofu!
         for bad_btn in ('("prev", "⏮"', '("playpause", "⏸"', '("next", "⏭"', '("pick", "🎵切歌"', '("dance", "💃"'):
             self.assertNotIn(bad_btn, fp_src, f"GDI+ dock must not use tofu-prone glyph: {bad_btn}")
+        # Right-click & music popup menus MUST always sit strictly above the floating pet (never covered by topmost pet!)
+        self.assertIn("def popup_menu_above_pet(", fp_src, "floating-pet.pyw must route popup menus through popup_menu_above_pet")
+        self.assertIn("if self.menu_open:", fp_src, "reposition_for_anchor must not re-promote pet above open popup menus")
 
 
 if __name__ == "__main__":

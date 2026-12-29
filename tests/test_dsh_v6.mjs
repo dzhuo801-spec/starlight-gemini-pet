@@ -176,9 +176,10 @@ test("dsh/client.js parses cleanly and declares ASSET_VER >= 600, 8 music dances
   execFileSync(process.execPath, ["--check", clientPath]);
   const src = fs.readFileSync(clientPath, "utf8");
   const m = src.match(/ASSET_VER\s*=\s*"(\d+)"/);
-  assert.ok(m && Number(m[1]) >= 603, "ASSET_VER should be >= 603");
+  assert.ok(m && Number(m[1]) >= 604, "ASSET_VER should be >= 604");
   assert.ok(src.includes("MUSIC_DANCE_ROUTINES") && src.includes("music_glow"), "Missing 8-routine music dance engine");
   assert.ok(src.includes("smartDshMusicControl") && src.includes("dshMusicTracks"), "DSH pet popover must support direct music track switching");
+  assert.ok(src.includes("2147483500"), "DSH right-click settings menu must render at top-layer z-index strictly above the pet");
   assert.ok(!/\bt\s*\*\s*bps\s*\*\s*Math\.PI/.test(src), "dsh/client.js must accumulate music phase with dt, never t * bps!");
   assert.ok(src.includes("sgp:music-cmd"), "Missing sgp:music-cmd listener");
   assert.ok(src.includes("sgp:music-state"), "Missing sgp:music-state broadcaster");

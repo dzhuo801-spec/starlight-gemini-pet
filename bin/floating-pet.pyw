@@ -1989,6 +1989,8 @@ class FloatingGeminiPet:
     def reposition_for_anchor(self, force=False):
         if self.dragging:
             return
+        if self.menu_open:
+            return
         fl = self.st.get("floating", DEFAULT_FLOATING)
         vx, vy, vw, vh = get_virtual_screen_bounds(self.root)
         h = self.win_height()
@@ -2016,16 +2018,15 @@ class FloatingGeminiPet:
             if fg_is_ag or not fg_hwnd:
                 self.last_ag_active_ts = now_t
             # Only drop topmost after >1.5s of another unrelated app holding foreground AND quick-chat isn't active
-            keep_topmost = (now_t - self.last_ag_active_ts) < 1.5
-            if not qc_alive:
-                pin_above_window(my_hwnd, ag_hwnd, make_topmost=keep_topmost)
+            keep_topmost = (not qc_alive) and ((now_t - self.last_ag_active_ts) < 1.5)
+            pin_above_window(my_hwnd, ag_hwnd, make_topmost=keep_topmost)
         else:
             if self.hidden_for_focus:
                 self.root.deiconify()
                 self.hidden_for_focus = False
             qc_pid = get_quick_chat_pid()
-            if not (qc_pid and is_pid_alive(qc_pid)):
-                pin_above_window(my_hwnd, 0, make_topmost=True)
+            qc_alive = bool(qc_pid and is_pid_alive(qc_pid))
+            pin_above_window(my_hwnd, 0, make_topmost=(not qc_alive))
 
         w = self.win_width()
         ag_rect = ag[1] if ag is not None else None
@@ -2574,6 +2575,32 @@ class FloatingGeminiPet:
         self.set_pose("cheer", 2.5)
         self.say("\n".join(parts), 6500)
 
+    def _demote_pet_for_overlay(self):
+        """Temporarily drop pet out of WS_EX_TOPMOST (staying right above Antigravity) so popup menus & dialogs ALWAYS stay on top!"""
+        try:
+            self.root.wm_attributes("-topmost", False)
+        except Exception:
+            pass
+        my_hwnd = get_root_hwnd(self.root)
+        ag = find_antigravity_window()
+        ag_hwnd = ag[0] if ag is not None else 0
+        pin_above_window(my_hwnd, ag_hwnd, make_topmost=False)
+
+    def popup_menu_above_pet(self, menu, rx, ry):
+        """Show a Tk popup menu & all cascading submenus strictly ABOVE the floating pet on Windows."""
+        self.menu_open = True
+        self._demote_pet_for_overlay()
+        force_win32_activate(self.root)
+        try:
+            menu.tk_popup(int(rx), int(ry))
+        finally:
+            try:
+                menu.grab_release()
+            except Exception:
+                pass
+            self.menu_open = False
+            self.root.after(40, lambda: self.reposition_for_anchor(force=False))
+
     def on_right_click(self, e):
         self.st = load_global_state()
         self.menu_open = True
@@ -2687,11 +2714,7 @@ class FloatingGeminiPet:
         m.add_separator()
         m.add_command(label="☀️ 唤醒" if self.sleeping else "💤 哄睡补精力", command=self.toggle_sleep)
         m.add_command(label="👁️ 暂时隐藏悬浮挂件（对话内嵌面板可随时重新唤出）", command=self.hide_and_exit)
-        try:
-            m.tk_popup(e.x_root, e.y_root)
-        finally:
-            m.grab_release()
-            self.menu_open = False
+        self.popup_menu_above_pet(m, e.x_root, e.y_root)
 
     def sync_from_disk(self):
         try:
@@ -2858,12 +2881,14 @@ class FloatingGeminiPet:
 
     def add_music_folder_dialog(self):
         self.menu_open = True
+        self._demote_pet_for_overlay()
         try:
             picked = filedialog.askdirectory(parent=self.root, title="选择电脑本地音乐文件夹")
         except Exception:
             picked = ""
         finally:
             self.menu_open = False
+            self.root.after(40, lambda: self.reposition_for_anchor(force=False))
         if not picked or not os.path.isdir(picked):
             return
         ts = int(time.time() * 1000)
@@ -2958,11 +2983,7 @@ class FloatingGeminiPet:
         ext_m.add_command(label="⏭ 外部播放器下一首", command=lambda: self.send_sys_media("next"))
         m.add_cascade(label="🎧 电脑外部音乐软件控制", menu=ext_m)
 
-        try:
-            m.tk_popup(int(rx), int(ry))
-        finally:
-            m.grab_release()
-            self.menu_open = False
+        self.popup_menu_above_pet(m, rx, ry)
 
     def toggle_pref(self, key):
         ts = int(time.time() * 1000)

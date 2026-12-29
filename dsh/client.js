@@ -39,7 +39,7 @@
       const SIZE_KEY = "dsh-starlight-gemini-pet:size";
       const HIDDEN_KEY = "dsh-starlight-gemini-pet:hidden";
       const HANDLED_TS_KEY = "dsh-starlight-gemini-pet:lastPanelAt";
-      const ASSET_VER = "603";
+      const ASSET_VER = "604";
       const MUSIC_DANCE_ROUTINES = [
         { id: "head_nod", name: "🎧 踩点轻点头", pose: "music", tier: "groove", fx: ["♪", "♫"] },
         { id: "sway_groove", name: "🎶 微醺左右摇摆", pose: "music_chill", tier: "calm", fx: ["♫", "✨"] },
@@ -443,6 +443,7 @@
         const [data, setData] = useState(null);
         const [panelOpen, setPanelOpen] = useState(false);
         const [menuOpen, setMenuOpen] = useState(false);
+        const [menuAnchorPt, setMenuAnchorPt] = useState({ x: 120, y: 120 });
         const [dockMode, setDockMode] = useState(readStoredDock);
         const [composerOffsetX, setComposerOffsetX] = useState(readComposerOffsetX);
         const [composerRect, setComposerRect] = useState(null);
@@ -1401,6 +1402,7 @@
         const onContextMenu = (e) => {
           e.preventDefault();
           e.stopPropagation();
+          setMenuAnchorPt({ x: e.clientX || 120, y: e.clientY || 120 });
           setMenuOpen((v) => !v);
         };
 
@@ -1728,6 +1730,118 @@
           : null;
 
         const modalEl = renderPortal(modalNode);
+        const menuOverlayEl = menuOpen
+          ? renderPortal(
+              h(
+                "div",
+                {
+                  onClick: () => setMenuOpen(false),
+                  onContextMenu: (e) => { e.preventDefault(); setMenuOpen(false); },
+                  style: {
+                    position: "fixed",
+                    inset: 0,
+                    zIndex: 2147483500,
+                    background: "transparent",
+                  },
+                },
+                h(
+                  "div",
+                  {
+                    onClick: (e) => e.stopPropagation(),
+                    style: {
+                      position: "fixed",
+                      left: Math.max(12, Math.min(window.innerWidth - 236, menuAnchorPt.x)) + "px",
+                      top: Math.max(12, Math.min(window.innerHeight - 440, menuAnchorPt.y)) + "px",
+                      maxHeight: "calc(100vh - 24px)",
+                      overflowY: "auto",
+                      minWidth: "220px",
+                      background: "rgba(252, 249, 255, 0.99)",
+                      color: "#312054",
+                      border: "1.5px solid rgba(139, 92, 246, 0.42)",
+                      borderRadius: "12px",
+                      padding: "6px",
+                      fontSize: "12.5px",
+                      boxShadow: "0 18px 42px rgba(49, 32, 84, 0.28)",
+                      zIndex: 2147483501,
+                    },
+                  },
+                  h(
+                    "div",
+                    {
+                      style: {
+                        padding: "4px 8px 6px",
+                        fontSize: "11.5px",
+                        color: "#6D28D9",
+                        borderBottom: "1px dashed rgba(139, 92, 246, 0.22)",
+                        marginBottom: "4px",
+                      },
+                    },
+                    `✨ Lv.${petState.level} ${petState.levelTitle || ""} · 🪙${petState.coins} · 🍚${Math.round(petState.hunger)}% · ⚡${Math.round(petState.energy)}%`
+                  ),
+                  h("div", { className: "sgp-mi", onClick: () => { setMenuOpen(false); setPanelOpen(true); } }, "🎀 打开完整互动面板 / 聊天"),
+                  h("div", { className: "sgp-mi", onClick: () => playQuickRps("") }, "✊ 快捷剪刀石头布 (+星币)"),
+                  h("div", { className: "sgp-mi", onClick: castQuickMagic }, "🪄 星光变魔术 (随机掉落)"),
+                  h("div", { className: "sgp-mi", onClick: singQuickDance }, "🎤 星光唱歌打 call (+心情/+星币)"),
+                  h("div", { className: "sgp-mi", onClick: togglePatrolMode }, (patrol ? "✓ " : "○ ") + "🚶 自由巡游模式（蹦跳/张望/转圈）"),
+                  h("div", { style: { borderTop: "1px dashed rgba(139,92,246,0.2)", margin: "4px 0" } }),
+                  h(
+                    "div",
+                    {
+                      className: "sgp-mi",
+                      onClick: () => switchArtStyle("original"),
+                      style: artStyle === "original" ? { fontWeight: 700, color: "#6D28D9" } : undefined,
+                    },
+                    (artStyle === "original" ? "● " : "○ ") + "✨ 2K 高清原版立绘"
+                  ),
+                  h(
+                    "div",
+                    {
+                      className: "sgp-mi",
+                      onClick: () => switchArtStyle("pixel"),
+                      style: artStyle === "pixel" ? { fontWeight: 700, color: "#6D28D9" } : undefined,
+                    },
+                    (artStyle === "pixel" ? "● " : "○ ") + "👾 HD 像素体素风（无锯齿超清点阵）"
+                  ),
+                  h("div", { style: { borderTop: "1px dashed rgba(139,92,246,0.2)", margin: "4px 0" } }),
+                  h(
+                    "div",
+                    {
+                      className: "sgp-mi",
+                      onClick: () => switchDockMode("composer"),
+                      style: dockMode === "composer" ? { fontWeight: 700, color: "#6D28D9" } : undefined,
+                    },
+                    (dockMode === "composer" ? "● " : "○ ") + "💬 贴合对话框上方"
+                  ),
+                  h(
+                    "div",
+                    {
+                      className: "sgp-mi",
+                      onClick: () => switchDockMode("free"),
+                      style: dockMode === "free" ? { fontWeight: 700, color: "#6D28D9" } : undefined,
+                    },
+                    (dockMode === "free" ? "● " : "○ ") + "📌 自由悬浮拖拽"
+                  ),
+                  h("div", { style: { borderTop: "1px dashed rgba(139,92,246,0.2)", margin: "4px 0" } }),
+                  SIZES.map((s) =>
+                    h(
+                      "div",
+                      {
+                        key: s.val,
+                        className: "sgp-mi",
+                        onClick: () => setSizeAndSave(s.val),
+                        style: s.val === size ? { fontWeight: 700, color: "#6D28D9" } : undefined,
+                      },
+                      (s.val === size ? "● " : "○ ") + "尺寸 " + s.label
+                    )
+                  ),
+                  h("div", { style: { borderTop: "1px dashed rgba(139,92,246,0.2)", margin: "4px 0" } }),
+                  h("div", { className: "sgp-mi", onClick: launchDesktopOverlay }, "🖥 启动独立透明桌宠"),
+                  h("div", { className: "sgp-mi", onClick: resetPosition }, "↺ 回到默认位置"),
+                  h("div", { className: "sgp-mi", onClick: () => toggleHidden(true) }, "🙈 暂时收起到角落")
+                )
+              )
+            )
+          : null;
 
         if (hidden) {
           return h(
@@ -1912,101 +2026,6 @@
                     pointerEvents: "none",
                   },
                 })
-              : null,
-            menuOpen
-              ? h(
-                  "div",
-                  {
-                    onClick: (e) => e.stopPropagation(),
-                    style: {
-                      position: "absolute",
-                      bottom: size + 10 + "px",
-                      left: 0,
-                      minWidth: "212px",
-                      background: "rgba(252, 249, 255, 0.98)",
-                      color: "#312054",
-                      border: "1px solid rgba(139, 92, 246, 0.3)",
-                      borderRadius: "12px",
-                      padding: "6px",
-                      fontSize: "12.5px",
-                      boxShadow: "0 14px 32px rgba(49, 32, 84, 0.22)",
-                      zIndex: 9200,
-                    },
-                  },
-                  h(
-                    "div",
-                    {
-                      style: {
-                        padding: "4px 8px 6px",
-                        fontSize: "11.5px",
-                        color: "#6D28D9",
-                        borderBottom: "1px dashed rgba(139, 92, 246, 0.22)",
-                        marginBottom: "4px",
-                      },
-                    },
-                    `✨ Lv.${petState.level} ${petState.levelTitle || ""} · 🪙${petState.coins} · 🍚${Math.round(petState.hunger)}% · ⚡${Math.round(petState.energy)}%`
-                  ),
-                  h("div", { className: "sgp-mi", onClick: () => { setMenuOpen(false); setPanelOpen(true); } }, "🎀 打开完整互动面板 / 聊天"),
-                  h("div", { className: "sgp-mi", onClick: () => playQuickRps("") }, "✊ 快捷剪刀石头布 (+星币)"),
-                  h("div", { className: "sgp-mi", onClick: castQuickMagic }, "🪄 星光变魔术 (随机掉落)"),
-                  h("div", { className: "sgp-mi", onClick: singQuickDance }, "🎤 星光唱歌打 call (+心情/+星币)"),
-                  h("div", { className: "sgp-mi", onClick: togglePatrolMode }, (patrol ? "✓ " : "○ ") + "🚶 自由巡游模式（蹦跳/张望/转圈）"),
-                  h("div", { style: { borderTop: "1px dashed rgba(139,92,246,0.2)", margin: "4px 0" } }),
-                  h(
-                    "div",
-                    {
-                      className: "sgp-mi",
-                      onClick: () => switchArtStyle("original"),
-                      style: artStyle === "original" ? { fontWeight: 700, color: "#6D28D9" } : undefined,
-                    },
-                    (artStyle === "original" ? "● " : "○ ") + "✨ 2K 高清原版立绘"
-                  ),
-                  h(
-                    "div",
-                    {
-                      className: "sgp-mi",
-                      onClick: () => switchArtStyle("pixel"),
-                      style: artStyle === "pixel" ? { fontWeight: 700, color: "#6D28D9" } : undefined,
-                    },
-                    (artStyle === "pixel" ? "● " : "○ ") + "👾 HD 像素体素风（无锯齿超清点阵）"
-                  ),
-                  h("div", { style: { borderTop: "1px dashed rgba(139,92,246,0.2)", margin: "4px 0" } }),
-                  h(
-                    "div",
-                    {
-                      className: "sgp-mi",
-                      onClick: () => switchDockMode("composer"),
-                      style: dockMode === "composer" ? { fontWeight: 700, color: "#6D28D9" } : undefined,
-                    },
-                    (dockMode === "composer" ? "● " : "○ ") + "💬 贴合对话框上方"
-                  ),
-                  h(
-                    "div",
-                    {
-                      className: "sgp-mi",
-                      onClick: () => switchDockMode("free"),
-                      style: dockMode === "free" ? { fontWeight: 700, color: "#6D28D9" } : undefined,
-                    },
-                    (dockMode === "free" ? "● " : "○ ") + "📌 自由悬浮拖拽"
-                  ),
-                  h("div", { style: { borderTop: "1px dashed rgba(139,92,246,0.2)", margin: "4px 0" } }),
-                  SIZES.map((s) =>
-                    h(
-                      "div",
-                      {
-                        key: s.val,
-                        className: "sgp-mi",
-                        onClick: () => setSizeAndSave(s.val),
-                        style: s.val === size ? { fontWeight: 700, color: "#6D28D9" } : undefined,
-                      },
-                      (s.val === size ? "● " : "○ ") + "尺寸 " + s.label
-                    )
-                  ),
-                  h("div", { style: { borderTop: "1px dashed rgba(139,92,246,0.2)", margin: "4px 0" } }),
-                  h("div", { className: "sgp-mi", onClick: launchDesktopOverlay }, "🖥 启动独立透明桌宠"),
-                  h("div", { className: "sgp-mi", onClick: resetPosition }, "↺ 回到默认位置"),
-                  h("div", { className: "sgp-mi", onClick: () => toggleHidden(true) }, "🙈 暂时收起到角落")
-                )
               : null,
             h(
               "div",
@@ -2251,6 +2270,7 @@
                 ".sgp-qbtn:hover{background:rgba(139,92,246,0.16)}"
             )
           ),
+          menuOverlayEl,
           modalEl
         );
       }
