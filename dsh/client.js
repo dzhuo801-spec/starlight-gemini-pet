@@ -39,7 +39,7 @@
       const SIZE_KEY = "dsh-starlight-gemini-pet:size";
       const HIDDEN_KEY = "dsh-starlight-gemini-pet:hidden";
       const HANDLED_TS_KEY = "dsh-starlight-gemini-pet:lastPanelAt";
-      const ASSET_VER = "604";
+      const ASSET_VER = "605";
       const MUSIC_DANCE_ROUTINES = [
         { id: "head_nod", name: "🎧 踩点轻点头", pose: "music", tier: "groove", fx: ["♪", "♫"] },
         { id: "sway_groove", name: "🎶 微醺左右摇摆", pose: "music_chill", tier: "calm", fx: ["♫", "✨"] },
@@ -297,6 +297,7 @@
        */
       function GeminiPetHeaderButton() {
         const [lv, setLv] = useState(null);
+        const [fallbackOpen, setFallbackOpen] = useState(false);
         useEffect(() => {
           fetch("/gemini-pet/api/state", { cache: "no-store" })
             .then((r) => (r.ok ? r.json() : null))
@@ -305,34 +306,129 @@
             })
             .catch(() => {});
         }, []);
+        useEffect(() => {
+          if (!fallbackOpen) return;
+          const onKey = (e) => {
+            if (e.key === "Escape") setFallbackOpen(false);
+          };
+          window.addEventListener("keydown", onKey);
+          return () => window.removeEventListener("keydown", onKey);
+        }, [fallbackOpen]);
+        const fallbackModal = fallbackOpen
+          ? renderPortal(
+              h(
+                "div",
+                {
+                  onClick: () => setFallbackOpen(false),
+                  style: {
+                    position: "fixed",
+                    inset: 0,
+                    zIndex: 2147483000,
+                    background: "rgba(22, 16, 40, 0.36)",
+                    backdropFilter: "blur(6px)",
+                    display: "flex",
+                    alignItems: "center",
+                    justifyContent: "center",
+                    padding: "16px",
+                  },
+                },
+                h(
+                  "div",
+                  {
+                    onClick: (e) => e.stopPropagation(),
+                    style: {
+                      width: "min(820px, 96vw)",
+                      height: "min(504px, 90vh)",
+                      background: "#FAF6FA",
+                      borderRadius: "20px",
+                      boxShadow: "0 24px 64px rgba(45, 27, 94, 0.32), 0 0 0 1px rgba(139, 92, 246, 0.25)",
+                      display: "flex",
+                      flexDirection: "column",
+                      overflow: "hidden",
+                    },
+                  },
+                  h(
+                    "div",
+                    {
+                      style: {
+                        height: "36px",
+                        padding: "0 14px",
+                        display: "flex",
+                        alignItems: "center",
+                        justifyContent: "space-between",
+                        background: "linear-gradient(90deg, #F5EEFF, #FFF7FB)",
+                        borderBottom: "1px dashed rgba(139, 92, 246, 0.28)",
+                        color: "#3B2866",
+                        fontSize: "12.5px",
+                        fontWeight: 600,
+                      },
+                    },
+                    h("span", null, `✨ Starlight Gemini 娘${lv ? ` · Lv.${lv}` : ""}`),
+                    h(
+                      "button",
+                      {
+                        type: "button",
+                        onClick: () => setFallbackOpen(false),
+                        style: {
+                          border: "none",
+                          background: "rgba(124, 58, 237, 0.12)",
+                          color: "#4C1D95",
+                          borderRadius: "8px",
+                          width: "24px",
+                          height: "24px",
+                          cursor: "pointer",
+                          fontWeight: 700,
+                        },
+                      },
+                      "×"
+                    )
+                  ),
+                  h("iframe", {
+                    src: "/gemini-pet/app",
+                    title: "Starlight Gemini Pet",
+                    style: { width: "100%", flex: 1, border: "none", background: "#FAF6FA" },
+                  })
+                )
+              )
+            )
+          : null;
         return h(
-          "button",
-          {
-            type: "button",
-            title: "打开 / 收起星芒 Gemini 娘完整互动面板（也支持发送 /gemini-pet 直接内嵌对话）",
-            onClick: () => {
-              try {
-                window.dispatchEvent(new CustomEvent("sgp:toggle-panel"));
-              } catch (_) {}
+          React.Fragment,
+          null,
+          h(
+            "button",
+            {
+              type: "button",
+              title: "打开 / 收起星芒 Gemini 娘完整互动面板（也支持发送 /gemini-pet 直接内嵌对话）",
+              onClick: () => {
+                const detail = { handled: false };
+                try {
+                  window.dispatchEvent(new CustomEvent("sgp:toggle-panel", { detail }));
+                } catch (_) {}
+                if (!detail.handled) {
+                  setFallbackOpen((v) => !v);
+                }
+              },
+              style: {
+                display: "inline-flex",
+                alignItems: "center",
+                gap: "4px",
+                height: "28px",
+                padding: "0 9px",
+                borderRadius: "8px",
+                border: "1px solid rgba(139, 92, 246, 0.34)",
+                background: "rgba(139, 92, 246, 0.12)",
+                color: "inherit",
+                fontSize: "12px",
+                fontWeight: 600,
+                cursor: "pointer",
+                whiteSpace: "nowrap",
+              },
             },
-            style: {
-              display: "inline-flex",
-              alignItems: "center",
-              gap: "4px",
-              height: "28px",
-              padding: "0 9px",
-              borderRadius: "8px",
-              border: "1px solid rgba(139, 92, 246, 0.34)",
-              background: "rgba(139, 92, 246, 0.12)",
-              color: "inherit",
-              fontSize: "12px",
-              fontWeight: 600,
-              cursor: "pointer",
-              whiteSpace: "nowrap",
-            },
-          },
-          h("span", null, "🦊"),
-          h("span", null, lv ? `Gemini娘 Lv.${lv}` : "Gemini娘")
+            h("span", null, "🦊"),
+            h("span", null, lv ? `Gemini娘 Lv.${lv}` : "Gemini娘")
+          ),
+          fallbackModal
         );
       }
 
@@ -570,14 +666,30 @@
           }
         }, []);
 
+        const loadDshMusicTracks = useCallback(async () => {
+          try {
+            const r = await fetch("/gemini-pet/api/music/list");
+            const j = await r.json();
+            if (Array.isArray(j?.tracks)) setDshMusicTracks(j.tracks);
+          } catch (_) {}
+        }, []);
+
+        useEffect(() => {
+          if (subPop === "music") loadDshMusicTracks();
+        }, [subPop, loadDshMusicTracks]);
+
         // Listen for top-bar `🦊 Gemini娘` button click to toggle the interactive panel immediately!
         useEffect(() => {
-          const onToggle = () => {
+          const onToggle = (ev) => {
+            if (ev && ev.detail) ev.detail.handled = true;
             setHidden(false);
+            try { localStorage.setItem(HIDDEN_KEY, "0"); } catch (_) {}
             setPanelOpen((v) => !v);
           };
-          const onOpen = () => {
+          const onOpen = (ev) => {
+            if (ev && ev.detail) ev.detail.handled = true;
             setHidden(false);
+            try { localStorage.setItem(HIDDEN_KEY, "0"); } catch (_) {}
             setPanelOpen(true);
           };
           window.addEventListener("sgp:toggle-panel", onToggle);
@@ -662,15 +774,15 @@
                 o.connect(g); g.connect(master); o.start(t0); o.stop(t0 + 1.4);
               };
               tickNote(); ha.ambientTimer = setInterval(tickNote, 640);
-            } else if (preset === "lofi_warm") {
+            } else if (preset === "lofi_warm" || preset === "warm_fire") {
               const chords = [[261.63, 329.63, 392, 493.88], [220, 261.63, 329.63, 392], [174.61, 220, 261.63, 329.63], [196, 246.94, 293.66, 392]];
               let ci = 0;
               const tickCh = () => {
-                if (ha.ambientPreset !== "lofi_warm") return;
+                if (ha.ambientPreset !== "lofi_warm" && ha.ambientPreset !== "warm_fire") return;
                 const ch = chords[ci++ % chords.length]; const t0 = ac.currentTime;
                 ch.forEach((f) => {
                   const o = ac.createOscillator(), g = ac.createGain(), flt = ac.createBiquadFilter();
-                  o.type = "triangle"; o.frequency.value = f; flt.type = "lowpass"; flt.frequency.value = 780;
+                  o.type = "triangle"; o.frequency.value = f; flt.type = "lowpass"; flt.frequency.value = preset === "warm_fire" ? 620 : 780;
                   g.gain.setValueAtTime(0.0001, t0); g.gain.linearRampToValueAtTime(0.16, t0 + 0.28); g.gain.exponentialRampToValueAtTime(0.0001, t0 + 2.35);
                   o.connect(flt); flt.connect(g); g.connect(master); o.start(t0); o.stop(t0 + 2.4);
                 });
@@ -691,7 +803,7 @@
               beatPulse = Math.min(1, (bass / (6 * 255)) * 1.45);
             }
             ha.lastBeatPulse = beatPulse;
-            const ambLabel = { starlight_box: "🌌 星光八音盒", soft_rain: "🌧️ 窗边微雨", lofi_warm: "☕ 深夜 Lo-Fi" }[ha.ambientPreset] || "";
+            const ambLabel = { starlight_box: "🌌 星光八音盒", soft_rain: "🌧️ 窗边微雨", lofi_warm: "☕ 深夜 Lo-Fi", warm_fire: "🔥 温暖篝火" }[ha.ambientPreset] || "";
             const stObj = {
               playing: localActive,
               paused: Boolean(ha.paused),
@@ -739,7 +851,7 @@
             if (!ev?.data || ev.data.type !== "sgp:music-cmd") return;
             const { cmd, payload } = ev.data;
             const p = payload || {};
-            if (cmd === "playTrack" && p.trackId) {
+            if ((cmd === "playTrack" || cmd === "play") && p.trackId) {
               if (Array.isArray(p.queue) && p.queue.length) ha.queue = p.queue;
               if (typeof p.volume === "number") ha.volume = Math.max(0, Math.min(1, p.volume));
               if (p.playMode) ha.playMode = p.playMode;
@@ -1918,18 +2030,6 @@
           emitFx(["♪", "♫"], 2);
         };
 
-        const loadDshMusicTracks = useCallback(async () => {
-          try {
-            const r = await fetch("/gemini-pet/api/music/list");
-            const j = await r.json();
-            if (Array.isArray(j?.tracks)) setDshMusicTracks(j.tracks);
-          } catch (_) {}
-        }, []);
-
-        useEffect(() => {
-          if (subPop === "music") loadDshMusicTracks();
-        }, [subPop, loadDshMusicTracks]);
-
         const smartDshMusicControl = (action) => {
           const ha = hostAudioRef.current;
           const jbActive = Boolean(ha.playing || (ha.paused && ha.trackId));
@@ -1942,7 +2042,7 @@
           }
           if (action === "playpause" && !liveCtxRef.current?.musicPlaying && dshMusicTracks.length > 0) {
             const first = dshMusicTracks[0];
-            window.postMessage({ type: "sgp:music-cmd", cmd: "play", payload: { trackId: first.id, trackName: first.name, queue: dshMusicTracks } }, "*");
+            window.postMessage({ type: "sgp:music-cmd", cmd: "playTrack", payload: { trackId: first.id, trackName: first.name, queue: dshMusicTracks } }, "*");
             flashPose("music", 2400);
             emitFx(["♪", "♫"], 3);
             return;
@@ -2176,7 +2276,7 @@
                               type: "button",
                               className: "sgp-qbtn",
                               onClick: () => {
-                                window.postMessage({ type: "sgp:music-cmd", cmd: "play", payload: { trackId: tr.id, trackName: tr.name, queue: dshMusicTracks } }, "*");
+                                window.postMessage({ type: "sgp:music-cmd", cmd: "playTrack", payload: { trackId: tr.id, trackName: tr.name, queue: dshMusicTracks } }, "*");
                                 flashPose("music", 2400);
                                 emitFx(["♪", "♫"], 3);
                               },

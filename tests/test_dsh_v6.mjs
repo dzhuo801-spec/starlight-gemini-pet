@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import vm from "node:vm";
 import { execFileSync } from "node:child_process";
 
 const tmpData = fs.mkdtempSync(path.join(os.tmpdir(), "sgp-dsh-data-"));
@@ -186,6 +187,181 @@ test("dsh/client.js parses cleanly and declares ASSET_VER >= 600, 8 music dances
 
   const htmlSrc = fs.readFileSync(path.resolve("e:/gemini ai/协作/starlight-gemini-pet-plugin/app/pet-mcp-app.html"), "utf8");
   assert.ok(!/\bt\s*\*\s*bps\s*\*\s*Math\.PI/.test(htmlSrc), "pet-mcp-app.html must accumulate music phase with dt, never t * bps!");
+});
+
+function loadDshClientWithStrictHooks({ initialHidden = false } = {}) {
+  const clientPath = path.resolve("e:/gemini ai/协作/starlight-gemini-pet-plugin/dsh/client.js");
+  const code = fs.readFileSync(clientPath, "utf8");
+
+  let currentComp = null;
+  const states = new Map();
+  const ensure = (comp) => {
+    if (!states.has(comp)) states.set(comp, { hooks: [], hookIdx: 0, mounted: false, effects: [] });
+    return states.get(comp);
+  };
+  const nextHook = (kind, init) => {
+    const st = ensure(currentComp);
+    const i = st.hookIdx++;
+    if (!st.mounted) {
+      const entry = { kind, val: typeof init === "function" ? init() : init };
+      st.hooks.push(entry);
+      return [entry, i, st];
+    }
+    if (i >= st.hooks.length) {
+      throw new Error(`React Error #310: Rendered more hooks than during the previous render (hook #${i} kind=${kind}, prev=${st.hooks.length})`);
+    }
+    if (st.hooks[i].kind !== kind) {
+      throw new Error(`React Error #310: Hook order mismatch at #${i}: expected ${st.hooks[i].kind}, got ${kind}`);
+    }
+    return [st.hooks[i], i, st];
+  };
+  const React = {
+    Fragment: Symbol("Fragment"),
+    createElement: (type, props, ...children) => ({ type, props: props || {}, children }),
+    useState: (init) => {
+      const [entry] = nextHook("useState", () => (typeof init === "function" ? init() : init));
+      const setter = (v) => {
+        entry.val = typeof v === "function" ? v(entry.val) : v;
+      };
+      return [entry.val, setter];
+    },
+    useRef: (init) => {
+      const [entry] = nextHook("useRef", () => ({ current: init }));
+      return entry.val;
+    },
+    useCallback: (fn) => {
+      const [entry] = nextHook("useCallback", () => fn);
+      entry.val = fn;
+      return entry.val;
+    },
+    useEffect: (fn) => {
+      const [, , st] = nextHook("useEffect", () => ({ fn }));
+      st.effects.push(fn);
+    },
+  };
+  const render = (Comp, props = {}) => {
+    const st = ensure(Comp);
+    st.hookIdx = 0;
+    st.effects = [];
+    currentComp = Comp;
+    const tree = Comp(props);
+    if (st.mounted && st.hookIdx < st.hooks.length) {
+      throw new Error(`React Error #300: Rendered fewer hooks than expected (ran ${st.hookIdx}, expected ${st.hooks.length})`);
+    }
+    st.mounted = true;
+    currentComp = null;
+    return { tree, effects: st.effects };
+  };
+
+  const listeners = new Map();
+  const ls = new Map();
+  if (initialHidden) ls.set("dsh-starlight-gemini-pet:hidden", "1");
+  const win = {
+    innerWidth: 1280,
+    innerHeight: 800,
+    addEventListener: (ev, fn) => {
+      if (!listeners.has(ev)) listeners.set(ev, []);
+      listeners.get(ev).push(fn);
+    },
+    removeEventListener: () => {},
+    dispatchEvent: (ev) => {
+      for (const fn of listeners.get(ev.type) || []) fn(ev);
+    },
+    postMessage: (data) => {
+      for (const fn of listeners.get("message") || []) fn({ data });
+    },
+    __ModuleLoader__: {
+      load: ({ factory }) => {
+        win.__mod = factory((id) => (id === "react" ? React : null));
+      },
+    },
+  };
+  const ctx = vm.createContext({
+    window: win,
+    document: { body: {}, querySelector: () => null, querySelectorAll: () => [] },
+    localStorage: { getItem: (k) => ls.get(k) ?? null, setItem: (k, v) => ls.set(k, String(v)) },
+    sessionStorage: { getItem: () => null, setItem: () => {} },
+    performance: { now: () => 1000 },
+    CustomEvent: class {
+      constructor(type, init) {
+        this.type = type;
+        this.detail = init?.detail;
+      }
+    },
+    fetch: () => Promise.resolve({ ok: true, json: () => Promise.resolve({ level: 19, tracks: [] }) }),
+    requestAnimationFrame: () => 1,
+    cancelAnimationFrame: () => {},
+    setInterval: () => 1,
+    clearInterval: () => {},
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    console,
+  });
+  vm.runInContext(code, ctx);
+  const slots = new Map();
+  win.__mod.apply({
+    slots: {
+      inject: (_name, gen) => {
+        for (const _ of gen()) {
+          // register slot entries
+        }
+      },
+      register: (meta, Comp) => {
+        slots.set(meta.name + ":" + (meta.id || meta.key), Comp);
+        return meta;
+      },
+    },
+  });
+  return { slots, render, ls, win };
+}
+
+function findInTree(node, pred) {
+  if (!node || typeof node !== "object") return null;
+  if (Array.isArray(node)) {
+    for (const n of node) {
+      const hit = findInTree(n, pred);
+      if (hit) return hit;
+    }
+    return null;
+  }
+  if (pred(node)) return node;
+  return findInTree(node.children, pred);
+}
+
+test("DSH GeminiPetOverlay keeps identical hook count across hidden=true -> false toggle via header button", () => {
+  const { slots, render, ls } = loadDshClientWithStrictHooks({ initialHidden: true });
+  const Overlay = slots.get("shell.overlay:starlight-gemini-pet");
+  const HeaderBtn = slots.get("conversation.session.header.utilities:starlight-gemini-pet-btn");
+  assert.ok(Overlay && HeaderBtn);
+
+  const r1 = render(Overlay);
+  for (const eff of r1.effects) eff();
+
+  // Clicking header button when hidden=true must NOT throw React Error #310 and must open the /gemini-pet/app modal
+  const btn = findInTree(render(HeaderBtn).tree, (n) => n.type === "button");
+  btn.props.onClick();
+  const r2 = render(Overlay);
+  const iframe = findInTree(r2.tree, (n) => n.type === "iframe" && n.props?.src === "/gemini-pet/app");
+  assert.ok(iframe, "Clicking header button must open the /gemini-pet/app panel iframe");
+  assert.equal(ls.get("dsh-starlight-gemini-pet:hidden"), "0", "Unhiding via header button must clear hidden localStorage flag");
+});
+
+test("DSH GeminiPetHeaderButton still opens fallback panel modal even if shell.overlay is not mounted", () => {
+  const { slots, render } = loadDshClientWithStrictHooks({ initialHidden: false });
+  const HeaderBtn = slots.get("conversation.session.header.utilities:starlight-gemini-pet-btn");
+  assert.ok(HeaderBtn);
+
+  const btn1 = findInTree(render(HeaderBtn).tree, (n) => n.type === "button");
+  btn1.props.onClick();
+  const afterTree = render(HeaderBtn).tree;
+  const iframe = findInTree(afterTree, (n) => n.type === "iframe" && n.props?.src === "/gemini-pet/app");
+  assert.ok(iframe, "Header button must render fallback /gemini-pet/app modal when overlay is unmounted");
+});
+
+test("DSH client music popover uses playTrack/play consistently and supports warm_fire ambient preset", () => {
+  const src = fs.readFileSync(path.resolve("e:/gemini ai/协作/starlight-gemini-pet-plugin/dsh/client.js"), "utf8");
+  assert.ok(/cmd\s*===\s*"playTrack"\s*\|\|\s*cmd\s*===\s*"play"/.test(src) || !src.includes('cmd: "play"'), "Music popover must match onMessage playTrack handler");
+  assert.ok(src.includes('preset === "warm_fire"'), "startAmbient must handle warm_fire preset used by 🔥篝火 button");
 });
 
 test.after(() => {
