@@ -39,17 +39,26 @@ if sys.platform == "win32":
             pass
 
 PLUGIN_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+try:
+    from win_media_core import MediaSensorService, send_media_key
+except Exception:
+    MediaSensorService = None
+    send_media_key = None
+
+FLOATING_PET_VERSION = "6.0.0"
 SPRITE_DIR = os.path.join(PLUGIN_ROOT, "assets", "sprites")
 SPRITE_PIXEL_DIR = os.path.join(PLUGIN_ROOT, "assets", "sprites_pixel")
 OUTFIT_DIR = os.path.join(PLUGIN_ROOT, "assets", "outfits")
 OUTFIT_PIXEL_DIR = os.path.join(PLUGIN_ROOT, "assets", "outfits_pixel")
-GLOBAL_DIR = os.path.join(os.path.expanduser("~"), ".gemini", "config", "starlight-gemini-pet-data")
+GLOBAL_DIR = os.environ.get("GEMINI_PET_DATA_DIR") or os.path.join(os.path.expanduser("~"), ".gemini", "config", "starlight-gemini-pet-data")
 STATE_FILE = os.path.join(GLOBAL_DIR, "pet_state.json")
 API_CONFIG_FILE = os.path.join(GLOBAL_DIR, "api_config.json")
 CHAT_HISTORY_FILE = os.path.join(GLOBAL_DIR, "chat_history.json")
 API_USAGE_FILE = os.path.join(GLOBAL_DIR, "api_usage.json")
 TELEMETRY_SNAPSHOT_FILE = os.path.join(GLOBAL_DIR, "telemetry_snapshot.json")
 PID_FILE = os.path.join(GLOBAL_DIR, "floating.pid")
+RUNTIME_FILE = os.path.join(GLOBAL_DIR, "floating_pet_runtime.json")
 QUICK_CHAT_PID_FILE = os.path.join(GLOBAL_DIR, "quick_chat.pid")
 USD_TO_CNY = 7.25
 
@@ -233,10 +242,16 @@ def load_telemetry_summary():
 
 TRANS_COLOR = "#010203"
 SIZES = [100, 125, 150, 175, 200, 230, 260, 300, 360, 420]
+ALL_POSES = ["idle", "pat", "poke", "eat", "sleep", "cheer", "music", "code", "shy", "curious", "yawn", "sulk"]
+ALL_OUTFITS = ["berry", "crown", "witch", "headphones", "foxmask", "halo", "goggles", "maid_ribbon", "beret", "flower_crown", "angel_wings"]
+
 TITLES = [
-    "初遇星光", "软萌狐耳", "星糖搭档", "代码小棉袄", "傲娇粘人精",
-    "灵感捕手", "深夜伴读官", "星河密友", "异瞳双星", "永恒星海契约",
-    "星穹守护者", "星海永恒之约",
+    "初遇星光", "柔绒小伴", "甜梦绒球", "星芒密友", "异瞳心语",
+    "月下狐影", "银河搭档", "星尘恋歌", "永恒星约", "星海同频",
+    "双子守望", "星海永恒守望", "流光音律师", "极光漫游者", "微光织梦狐",
+    "夜空旋律使", "星轨领航员", "琉璃幻境伴", "紫金星语者", "星穹协奏大师",
+    "银河流星骑手", "云端八音狐仙", "苍穹辉光誓约", "晨曦星芒旅人", "永夜温柔星火",
+    "异瞳银河诗人", "星尘永恒舞者", "无垠星海挚友", "双星交响圣约", "星穹双子唯一契约",
 ]
 FOODS = [
     ("rice", "🍚 香喷大米", True, 22, 5, 3, 6, "啊呜~ 热腾腾的大米真香！🍚"),
@@ -257,6 +272,10 @@ OUTFIT_NAMES = {
     "foxmask": "🌸 樱花狐面具",
     "halo": "😇 圣光星环",
     "goggles": "👓 赛博护目镜",
+    "maid_ribbon": "🩰 星夜女仆发带",
+    "beret": "🎨 星空贝雷帽",
+    "flower_crown": "🌺 樱雪星花环",
+    "angel_wings": "🪽 星羽小翼",
 }
 JOBS = [
     ("bug", "💻 捉 Bug 兼职 (20s → +35🪙)", 20, 12, 35, 12),
@@ -953,8 +972,11 @@ class Win32GdipLayeredRenderer:
                 gp.GdipSetPixelOffsetMode(g, 4)
                 # HighQualityBicubic ONCE onto exact target size (sharp for BOTH 768px original AND 6x-preupscaled 768px pixel!)
                 gp.GdipSetInterpolationMode(g, 7)
+                is_back_outfit = bool(out_src and outfit_path and "angel_wings" in os.path.basename(outfit_path).lower())
+                if is_back_outfit:
+                    gp.GdipDrawImageRect(g, out_src, ctypes.c_float(0.0), ctypes.c_float(0.0), ctypes.c_float(sz), ctypes.c_float(sz))
                 gp.GdipDrawImageRect(g, sp_src, ctypes.c_float(0.0), ctypes.c_float(0.0), ctypes.c_float(sz), ctypes.c_float(sz))
-                if out_src:
+                if out_src and not is_back_outfit:
                     if is_sleep:
                         gp.GdipTranslateWorldTransform(g, ctypes.c_float(sz * 0.512), ctypes.c_float(sz * 0.59), 0)
                         gp.GdipRotateWorldTransform(g, ctypes.c_float(-11.0), 0)
@@ -1356,6 +1378,11 @@ class FloatingGeminiPet:
             pass
         with open(PID_FILE, "w", encoding="utf-8") as f:
             f.write(str(os.getpid()))
+        try:
+            with open(RUNTIME_FILE, "w", encoding="utf-8") as rf:
+                json.dump({"pid": os.getpid(), "version": FLOATING_PET_VERSION, "startedAt": int(time.time() * 1000)}, rf)
+        except Exception:
+            pass
 
         self.root = tk.Tk()
         self.root.title("Starlight Gemini Pet")
@@ -1450,6 +1477,31 @@ class FloatingGeminiPet:
         self.win_x = 100
         self.win_y = 100
 
+        # v6.0 Media, CoreAudio Beat, Scene & 12-Idle-Routine Engine
+        self.idle_routine = ""
+        self.idle_routine_start = 0.0
+        self.idle_routine_until = 0.0
+        self.idle_next_trigger = time.time() + random.uniform(7.5, 13.0)
+        self.idle_last_name = ""
+        self.idle_fx_done = False
+        self.last_track_announced = ""
+        self.last_scene_seen = "other"
+        self.last_scene_remark_t = 0.0
+        self.coding_active_sec = 0.0
+        self.was_afk_sleeping = False
+        self.music_note_accum = 0.0
+        self.music_mood_accum = 0.0
+        self.media_sensor = None
+        if MediaSensorService is not None:
+            try:
+                self.media_sensor = MediaSensorService(
+                    data_dir=GLOBAL_DIR,
+                    read_prefs_cb=lambda: (self.st.get("preferences") or {"sceneAwareness": True, "musicSync": True}),
+                )
+                self.media_sensor.start()
+            except Exception:
+                self.media_sensor = None
+
         self.canvas = tk.Canvas(self.root, bg=TRANS_COLOR, highlightthickness=0, bd=0)
         self.canvas.pack(fill="both", expand=True)
 
@@ -1484,6 +1536,11 @@ class FloatingGeminiPet:
         try:
             self.root.mainloop()
         finally:
+            if self.media_sensor is not None:
+                try:
+                    self.media_sensor.stop()
+                except Exception:
+                    pass
             try:
                 self.gdip.shutdown()
             except Exception:
@@ -1496,6 +1553,13 @@ class FloatingGeminiPet:
                 cur = int(open(PID_FILE, "r", encoding="utf-8").read().strip() or "0")
                 if cur == os.getpid():
                     os.remove(PID_FILE)
+        except Exception:
+            pass
+        try:
+            if os.path.exists(RUNTIME_FILE):
+                rt = json.load(open(RUNTIME_FILE, "r", encoding="utf-8"))
+                if int(rt.get("pid") or 0) == os.getpid():
+                    os.remove(RUNTIME_FILE)
         except Exception:
             pass
 
@@ -1529,9 +1593,9 @@ class FloatingGeminiPet:
     def load_assets(self, size):
         if self.use_gdip:
             # Preload & pre-scale crisp 768px _hi.png sprites & outfits into GDI+ cache (60fps zero-lag!)
-            for name in ["idle", "pat", "poke", "eat", "sleep", "cheer"]:
+            for name in ALL_POSES:
                 self.gdip.get_scaled_image(self._hi_sprite_path(name), size)
-            for oid in ["berry", "crown", "witch", "headphones", "foxmask", "halo", "goggles"]:
+            for oid in ALL_OUTFITS:
                 p = self._hi_outfit_path(oid)
                 if p:
                     self.gdip.get_scaled_image(p, size)
@@ -1539,18 +1603,19 @@ class FloatingGeminiPet:
         s_dir = SPRITE_PIXEL_DIR if self.sprite_style == "pixel" else SPRITE_DIR
         o_dir = OUTFIT_PIXEL_DIR if self.sprite_style == "pixel" else OUTFIT_DIR
         self.sprites.clear()
-        for name in ["idle", "pat", "poke", "eat", "sleep", "cheer"]:
+        for name in ALL_POSES:
             p = os.path.join(s_dir, f"{name}_{size}.png")
             if not os.path.exists(p):
-                p = os.path.join(s_dir, f"{name}_200.png")
+                p = os.path.join(s_dir, f"{name}_hi.png")
             if not os.path.exists(p):
-                p = os.path.join(SPRITE_DIR, f"{name}_{size}.png")
-            self.sprites[name] = tk.PhotoImage(file=p)
+                p = os.path.join(SPRITE_DIR, f"{name}_hi.png")
+            if os.path.exists(p):
+                self.sprites[name] = tk.PhotoImage(file=p)
         self.outfit_imgs.clear()
-        for oid in ["berry", "crown", "witch", "headphones", "foxmask", "halo", "goggles"]:
+        for oid in ALL_OUTFITS:
             p = os.path.join(o_dir, f"{oid}_{size}.png")
             if not os.path.exists(p):
-                p = os.path.join(OUTFIT_DIR, f"{oid}_{size}.png")
+                p = os.path.join(OUTFIT_DIR, f"{oid}_hi.png")
             if os.path.exists(p):
                 self.outfit_imgs[oid] = tk.PhotoImage(file=p)
 
@@ -1608,7 +1673,7 @@ class FloatingGeminiPet:
             scale_y=self.scale_y,
             facing=vf,
             is_pixel=(self.sprite_style == "pixel"),
-            is_sleep=(self.pose == "sleep"),
+            is_sleep=(self.pose in ("sleep", "yawn")),
             bubble_text=self.bubble_text,
             bubble_bottom=self.bubble_bottom_y(),
             particles=self.particles,
@@ -2328,7 +2393,35 @@ class FloatingGeminiPet:
         for oid in owned:
             nm = OUTFIT_NAMES.get(oid, oid)
             out_m.add_command(label=f"{'✓ ' if self.outfit == oid else '   '}{nm}", command=lambda x=oid: self.equip_outfit(x))
-        m.add_cascade(label=f"🎀 切换换装（已购 {len(owned)}/8）", menu=out_m)
+        m.add_cascade(label=f"🎀 切换换装（已购 {len(owned)}/12）", menu=out_m)
+
+        # v6.0 Quick Action Wheel submenu (12 poses)
+        act_m = tk.Menu(m, tearoff=0)
+        for p_id, p_lbl, p_msg in [
+            ("music", "🎧 听歌摇摆", "🎧 戴上星芒耳机摇摆起来~ ♫✨"),
+            ("code", "💻 专注陪写代码", "💻 打开小本本陪主人敲代码 ✨"),
+            ("shy", "😳 害羞捂脸", "😳 呜哇…别一直盯着人家看嘛 ♡"),
+            ("curious", "🔍 侦探放大镜", "🔍 举起放大镜帮主人查 Bug~"),
+            ("yawn", "🥱 软萌打哈欠", "🥱 哈欠…主人也要记得休息哦"),
+            ("sulk", "💢 鼓腮撒娇", "💢 哼！快摸摸头哄我嘛~"),
+        ]:
+            act_m.add_command(label=p_lbl, command=lambda pid=p_id, msg=p_msg: self.perform_quick_action(pid, msg))
+        m.add_cascade(label="🎭 快捷动作表演 (12姿)", menu=act_m)
+
+        # v6.0 PC Music & Sensory submenu
+        pr = self.st.get("preferences") or {}
+        mus_m = tk.Menu(m, tearoff=0)
+        snap = self.media_sensor.get_snapshot() if self.media_sensor else {}
+        if snap.get("trackTitle"):
+            mus_m.add_command(label=f"🎵 正在听：{snap['trackTitle'][:28]}", state="disabled")
+        mus_m.add_command(label="⏮ 上一首 (系统媒体键)", command=lambda: self.send_sys_media("prev"))
+        mus_m.add_command(label="⏯ 播放 / 暂停 (系统媒体键)", command=lambda: self.send_sys_media("playpause"))
+        mus_m.add_command(label="⏭ 下一首 (系统媒体键)", command=lambda: self.send_sys_media("next"))
+        mus_m.add_separator()
+        mus_m.add_command(label=f"{'☑' if pr.get('musicSync', True) else '☐'} 跟随电脑音乐实时律动", command=lambda: self.toggle_pref("musicSync"))
+        mus_m.add_command(label=f"{'☑' if pr.get('sceneAwareness', True) else '☐'} 本地前台场景感知 (不上传标题)", command=lambda: self.toggle_pref("sceneAwareness"))
+        mus_m.add_command(label=f"{'☑' if pr.get('autoIdleActions', True) else '☐'} 12 种自主待机微动作", command=lambda: self.toggle_pref("autoIdleActions"))
+        m.add_cascade(label="🎵 电脑音乐 & 全感官开关", menu=mus_m)
 
         # Interactive Fun submenu (RPS / Magic / Sing / Patrol)
         fun_m = tk.Menu(m, tearoff=0)
@@ -2414,6 +2507,36 @@ class FloatingGeminiPet:
         except Exception:
             pass
 
+    def perform_quick_action(self, pose_id, msg):
+        self.sleeping = False
+        self.sulking = False
+        self.set_pose(pose_id, 3.6)
+        self.trigger_anim("sing" if pose_id == "music" else "pat", 2.0)
+        self.jump_vy = 115.0
+        fx_map = {"music": ["♪", "♫", "✨"], "code": ["★", "✨"], "shy": ["♡", "💗"], "curious": ["?", "✨"], "yawn": ["z", "Z"], "sulk": ["💢"]}
+        self.spawn_particles(fx_map.get(pose_id, ["✨"]), count=4, rgb=0x8B5CF6)
+        self.say(msg, 3400)
+
+    def send_sys_media(self, action):
+        if send_media_key is not None:
+            send_media_key(action)
+        lbl = {"prev": "⏮ 上一首", "playpause": "⏯ 播放/暂停", "next": "⏭ 下一首"}.get(action, action)
+        self.set_pose("music", 2.0)
+        self.spawn_particles(["♪", "♫"], count=3, rgb=0xEC4899)
+        self.say(f"🎵 已发送媒体键：{lbl}", 2000)
+
+    def toggle_pref(self, key):
+        ts = int(time.time() * 1000)
+        def _upd(s):
+            pr = s.setdefault("preferences", {"sceneAwareness": True, "musicSync": True, "beatSensitivity": "normal", "autoIdleActions": True})
+            pr[key] = not bool(pr.get(key, True))
+            s.setdefault("fieldTimestamps", {})["preferences"] = ts
+        self.st = save_global_state(_upd)
+        self.last_mtime = os.path.getmtime(STATE_FILE)
+        val = bool((self.st.get("preferences") or {}).get(key, True))
+        names = {"musicSync": "跟随电脑音乐律动", "sceneAwareness": "本地前台场景感知", "autoIdleActions": "自主待机微动作"}
+        self.say(f"⚙️ {names.get(key, key)}：{'已开启 ✨' if val else '已关闭'}", 2400)
+
     def tick(self):
         now = time.time()
         perf_now = time.perf_counter()
@@ -2421,9 +2544,9 @@ class FloatingGeminiPet:
         self.last_frame_ts = perf_now
 
         if self.pose_until > 0 and now >= self.pose_until:
-            self.pose = "sleep" if self.sleeping else ("poke" if self.sulking else ("cheer" if self.active_job else "idle"))
+            self.pose = "sleep" if self.sleeping else ("sulk" if self.sulking else ("cheer" if self.active_job else "idle"))
             self.pose_until = 0.0
-            if not self.use_gdip:
+            if not self.use_gdip and self.pose in self.sprites:
                 self.canvas.itemconfig(self.img_item, image=self.sprites[self.pose])
 
         # 1. Gravity & bouncy landing on jump_y
@@ -2571,13 +2694,162 @@ class FloatingGeminiPet:
                 el = now - self.patrol_state_start
                 target_rot += math.sin(el * 9.0) * 5.5
         else:
-            # Gentle living breathing + subtle sway when idle
-            breath = math.sin(now * (1.7 if self.sleeping else 2.8))
-            target_sx *= (1.0 - breath * (0.020 if self.sleeping else 0.015))
-            target_sy *= (1.0 + breath * (0.022 if self.sleeping else 0.018))
-            if not self.anim_mode:
-                target_rot += math.sin(now * (1.1 if self.sleeping else 1.9)) * (1.2 if self.sleeping else 2.0)
-                extra_bob = max(extra_bob, (0.5 + 0.5 * breath) * (2.0 if self.sleeping else 3.2))
+            # v6.0 Real-Time CoreAudio Music Beat Dance + 12 Autonomous Idle Micro-Animations
+            prefs = self.st.get("preferences") or {}
+            snap = self.media_sensor.get_snapshot() if self.media_sensor else {}
+            m_playing = bool(snap.get("musicPlaying")) and bool(prefs.get("musicSync", True))
+            if m_playing and not self.sleeping and not self.dragging:
+                sens = prefs.get("beatSensitivity", "normal")
+                mul = 1.55 if sens == "party" else (0.62 if sens == "soft" else 1.0)
+                peak = float(snap.get("audioPeak", 0.0))
+                beat = float(snap.get("beatPulse", 0.0))
+                bpm = max(70, min(180, int(snap.get("beatBpmEst", 110))))
+                wave = (0.5 + 0.5 * math.sin(now * (bpm / 60.0) * math.pi * 2.0)) ** 2
+                energy = max(beat, peak * 1.15, wave * 0.35) * mul
+                extra_bob = max(extra_bob, min(20.0, energy * 14.0))
+                target_rot += math.sin(now * (bpm / 60.0) * math.pi) * 7.8 * mul
+                target_sx *= (1.0 + (0.4 - min(1.0, energy)) * 0.09)
+                target_sy *= (1.0 + (min(1.0, energy) - 0.4) * 0.11)
+                if self.pose_until <= 0 and not self.active_job and self.pose != "music":
+                    self.pose = "music"
+                self.music_note_accum += dt
+                if self.music_note_accum >= (0.55 if sens == "party" else 0.95) and (beat > 0.35 or peak > 0.14):
+                    self.music_note_accum = 0.0
+                    self.spawn_particles(["♪", "♫", "♬", "✨"], count=1, rgb=random.choice([0xEC4899, 0x8B5CF6, 0xD97706]))
+                self.music_mood_accum += dt
+                if self.music_mood_accum >= 90.0:
+                    self.music_mood_accum = 0.0
+                    save_global_state(lambda s: s.__setitem__("mood", min(100.0, float(s.get("mood", 85)) + 1.0)))
+                tr_t = str(snap.get("trackTitle") or "").strip()
+                if tr_t and tr_t != self.last_track_announced:
+                    self.last_track_announced = tr_t
+                    if not self.bubble_text:
+                        self.say(f"🎵 正在听：《{tr_t[:24]}》~ 跟着踩点摇摆 ♪", 3600)
+            else:
+                if self.pose == "music" and self.pose_until <= 0 and not self.sleeping:
+                    self.pose = "idle"
+                # Gentle living breathing + 12 autonomous idle micro-animations
+                breath = math.sin(now * (1.7 if self.sleeping else 2.8))
+                target_sx *= (1.0 - breath * (0.020 if self.sleeping else 0.015))
+                target_sy *= (1.0 + breath * (0.022 if self.sleeping else 0.018))
+                if not self.anim_mode and not self.sleeping and not self.dragging and prefs.get("autoIdleActions", True):
+                    if self.idle_routine and now < self.idle_routine_until:
+                        el = now - self.idle_routine_start
+                        dur = max(0.5, self.idle_routine_until - self.idle_routine_start)
+                        rn = self.idle_routine
+                        if rn == "ear_twitch":
+                            tw = math.sin(el * 24.0) * max(0.0, 1.0 - el / dur)
+                            target_rot += tw * 6.5
+                            target_sy *= (1.0 + abs(tw) * 0.05)
+                        elif rn == "look_around":
+                            self.facing = -1.0 if el < dur * 0.5 else 1.0
+                            target_rot += math.sin(el * 3.5) * 4.5
+                        elif rn == "stretch":
+                            p = math.sin((el / dur) * math.pi)
+                            target_sy *= (1.0 + p * 0.14)
+                            target_sx *= (1.0 - p * 0.09)
+                            extra_bob = max(extra_bob, p * 6.0)
+                        elif rn == "happy_hop":
+                            hop = abs(math.sin(el * 8.5))
+                            extra_bob = max(extra_bob, hop * 15.0)
+                            target_sx *= (1.0 - hop * 0.06)
+                            target_sy *= (1.0 + hop * 0.07)
+                        elif rn == "spin_twirl":
+                            self.facing = -1.0 if (el / dur) < 0.5 else 1.0
+                            target_rot += math.sin((el / dur) * math.pi * 2.0) * 10.0
+                            extra_bob = max(extra_bob, math.sin((el / dur) * math.pi) * 9.0)
+                        elif rn == "tail_wag":
+                            target_rot += math.sin(el * 11.0) * 7.0
+                        elif rn == "hum_tune":
+                            target_rot += math.sin(el * 5.2) * 6.0
+                            extra_bob = max(extra_bob, abs(math.sin(el * 5.2)) * 4.0)
+                            if not self.idle_fx_done and el > 0.45:
+                                self.idle_fx_done = True
+                                self.spawn_particles(["♪", "♫"], count=1, rgb=0xA855F7)
+                        elif rn == "daydream_nod":
+                            if el < dur * 0.72:
+                                target_rot += math.sin(el * 2.4) * 9.0
+                                target_sy *= 0.96
+                            else:
+                                extra_bob = max(extra_bob, 10.0)
+                                target_sy *= 1.08
+                        elif rn == "yawn_drowsy":
+                            target_sy *= (1.0 + math.sin((el / dur) * math.pi) * 0.06)
+                        elif rn == "sulk_stomp":
+                            st = abs(math.sin(el * 12.0))
+                            extra_bob = max(extra_bob, st * 7.0)
+                            target_rot += math.sin(el * 12.0) * 6.0
+                    elif self.idle_routine:
+                        self.idle_last_name = self.idle_routine
+                        self.idle_routine = ""
+                        self.facing = 1.0
+                        self.idle_next_trigger = now + random.uniform(7.5, 15.5)
+                    elif now >= self.idle_next_trigger and self.pose_until <= 0:
+                        hr = time.localtime().tm_hour
+                        if self.sulking or float(self.st.get("hunger", 80)) < 28:
+                            nxt = "sulk_stomp"
+                        elif float(self.st.get("energy", 85)) < 42 or hr >= 23 or hr <= 4 or int(snap.get("afkSec", 0)) >= 300:
+                            nxt = "yawn_drowsy"
+                        else:
+                            pool = [x for x in ("breath_soft", "ear_twitch", "look_around", "stretch", "happy_hop", "spin_twirl", "tail_wag", "hum_tune", "daydream_nod") if x != self.idle_last_name]
+                            nxt = random.choice(pool)
+                        dur = random.uniform(1.8, 3.4)
+                        self.idle_routine = nxt
+                        self.idle_routine_start = now
+                        self.idle_routine_until = now + dur
+                        self.idle_fx_done = False
+                        if nxt == "look_around":
+                            self.set_pose("curious", dur)
+                        elif nxt == "yawn_drowsy":
+                            self.set_pose("yawn", dur)
+                            self.spawn_particles(["z", "Z"], count=2, rgb=0x6366F1)
+                        elif nxt == "sulk_stomp":
+                            self.set_pose("sulk", dur)
+                            self.spawn_particles(["💢"], count=1, rgb=0xE11D48)
+                        elif nxt == "spin_twirl":
+                            self.set_pose("cheer", dur)
+                            self.spawn_particles(["✨", "★"], count=3, rgb=0x8B5CF6)
+                elif not self.anim_mode:
+                    target_rot += math.sin(now * (1.1 if self.sleeping else 1.9)) * (1.2 if self.sleeping else 2.0)
+                    extra_bob = max(extra_bob, (0.5 + 0.5 * breath) * (2.0 if self.sleeping else 3.2))
+
+            # Local foreground scene, AFK & continuous coding awareness (throttled & non-intrusive)
+            if self.media_sensor and not self.dragging:
+                afk = int(snap.get("afkSec", 0))
+                if afk >= 900 and not self.sleeping and not self.active_job:
+                    self.sleeping = True
+                    self.was_afk_sleeping = True
+                    self.pose = "sleep"
+                    self.say("主人离开一会儿啦…我先蜷起来眯会儿，回来叫我哦 💤", 4000)
+                elif afk < 10 and self.was_afk_sleeping:
+                    self.was_afk_sleeping = False
+                    self.sleeping = False
+                    self.set_pose("cheer", 2.8)
+                    self.jump_vy = 140.0
+                    self.say("欢迎回来主人！我一直乖乖守着屏幕哦 ✨♡", 3400)
+                sc = str(snap.get("sceneCategory") or "other")
+                if sc == "coding" and afk < 60:
+                    self.coding_active_sec += dt
+                    if self.coding_active_sec >= 5400.0:
+                        self.coding_active_sec = 0.0
+                        self.set_pose("yawn", 3.5)
+                        self.say("主人已经连续写代码 90 分钟啦！起来喝口水伸个懒腰吧 ☕✨", 5200)
+                elif afk >= 180:
+                    self.coding_active_sec = 0.0
+                if prefs.get("sceneAwareness", True) and not self.sleeping and not m_playing and sc != "other" and sc != self.last_scene_seen and (now - self.last_scene_remark_t) > 95.0:
+                    self.last_scene_seen = sc
+                    self.last_scene_remark_t = now
+                    sc_map = {
+                        "coding": ("code", "💻 看到主人在认真敲代码，我也打开小本本陪你一起肝 ✨"),
+                        "music": ("music", "🎧 切到音乐软件啦~ 放首歌让我跟着节奏摇摆吧 ♪"),
+                        "video": ("eat", "🍿 主人在看视频放松嘛？我也捧起小零食陪你看~"),
+                        "gaming": ("cheer", "🎮 哇开黑/玩游戏啦！Gemini 娘在旁边给你疯狂打 call ✨"),
+                        "reading": ("curious", "📖 查阅资料中…需要我举起放大镜帮忙找重点吗？"),
+                    }
+                    if sc in sc_map and not self.bubble_text:
+                        sp, stxt = sc_map[sc]
+                        self.set_pose(sp, 3.6)
+                        self.say(stxt, 4000)
 
         # Smoothly blend bob & facing + integrate 2nd-order springs
         self.current_bob += (extra_bob - self.current_bob) * min(1.0, dt * 16.0)
